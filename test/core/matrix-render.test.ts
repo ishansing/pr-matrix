@@ -133,6 +133,7 @@ test("renderMatrixComment sanitizes untrusted strings and preserves marker", () 
   assert.ok(body.includes("dependabot\\[bot\\]"));
   assert.ok(body.includes("≥1000"));
   assert.ok(body.includes("n/a"));
+  assert.ok(body.includes("1 file"));
   assert.ok(body.includes("3,000"));
   assert.ok(body.includes("file-path fallback"));
 });

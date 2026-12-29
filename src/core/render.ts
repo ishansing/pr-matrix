@@ -33,7 +33,8 @@ function formatMergedCount(count: MergedPrCount): string {
 }
 
 function formatDiffCell(row: MatrixRow): string {
-  const parts = [`+${row.additions}/-${row.deletions} (${row.fileCount}f)`];
+  const fileLabel = row.fileCount === 1 ? "1 file" : `${row.fileCount} files`;
+  const parts = [`+${row.additions}/-${row.deletions} (${fileLabel})`];
   if (row.ignoredFileCount > 0) parts.push(`${row.ignoredFileCount} ignored`);
   if (row.filesTruncated) parts.push("truncated†");
   return parts.join(", ");

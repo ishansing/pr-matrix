@@ -6,7 +6,7 @@
 
 ## Context
 
-`pr-matrix` is a greenfield deterministic triage tool that needs zero-hosting adoption on GitHub repositories and official REST/GraphQL API coverage. Local environment has Node `v26.13.1` and `npm 12.2.3`; GitHub Actions JS actions run on `node24` (Node 20 retired).
+`pr-matrix` is a greenfield deterministic triage tool that needs zero-hosting adoption on GitHub repositories and official REST/GraphQL API coverage. Local development uses Bun (`bun install`, `bun build --target=node`, `bun test`); GitHub Actions JS actions run on `node24` (Node 20 retired).
 
 ## Decision
 
@@ -26,4 +26,4 @@
 - Zero-infrastructure adoption via a single workflow file.
 - Small bundle and fast cold start in GitHub Actions.
 - Core modules stay decoupled from Actions so a GitHub App adapter can be added later.
-- Local Node `v26.13.1` is newer than Actions `node24`, so CI / `esbuild --target=node24` must guard against Node 26-only APIs (`UNK-12`).
+- Local Node `v26.13.1` is newer than Actions `node24`, so CI / `bun build --target=node` must guard against Node 26-only APIs (`UNK-12`).

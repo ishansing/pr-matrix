@@ -5,10 +5,10 @@ export interface IssueComment {
   body: string;
   authorLogin: string;
   authorType: string;
-  viewerCanUpdate?: boolean;
 }
 
 export interface GitHubPort {
+  getActorLogin(): Promise<string>;
   getPrClosingIssues(prNumber: number): Promise<{ body: string; issueNumbers: number[] }>;
   findOpenPrsByCommit(sha: string): Promise<number[]>;
   getIssueCompetingPrs(

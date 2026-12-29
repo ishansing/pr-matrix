@@ -122,3 +122,23 @@ test("workflow_run completed extracts pull_requests and head_sha", () => {
     prNumbers: [],
   });
 });
+
+test("issue-number override only applies on workflow_dispatch", () => {
+  const cfg = parseActionInputs({ ...baseEnv, "INPUT_ISSUE-NUMBER": "42" });
+  assert.deepEqual(authorizeAndParseEvent("workflow_dispatch", {}, cfg), {
+    kind: "issue",
+    issueNumber: 42,
+  });
+  assert.equal(
+    authorizeAndParseEvent(
+      "issue_comment",
+      {
+        action: "created",
+        issue: { number: 42 },
+        comment: { body: "hi", author_association: "NONE" },
+      },
+      cfg,
+    ),
+    null,
+  );
+});

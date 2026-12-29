@@ -132,4 +132,4 @@ flowchart LR
 ## Remaining Technical Verifications
 
 - `UNK-11`: Confirm `statusCheckRollup` permission requirement for `statuses: read` alongside `checks: read` against a real fine-grained token.
-- `UNK-12`: Confirm `dist/index.js` runs without Node 26-only APIs (target `node24` in `esbuild` and `tsconfig.json`).
+- `UNK-12`: Confirm `dist/index.js` runs without Node 26-only APIs (target `node` via `bun build --target=node` and verify with `node`).

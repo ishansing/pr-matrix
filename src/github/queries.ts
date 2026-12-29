@@ -73,7 +73,7 @@ export const ISSUE_CROSS_REFS_QUERY = `
 `;
 
 export const PR_SNAPSHOT_QUERY = `
-  query PrSnapshot($owner: String!, $repo: String!, $number: Int!) {
+  query PrSnapshot($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $number) {
         number
@@ -89,7 +89,7 @@ export const PR_SNAPSHOT_QUERY = `
           nodes {
             commit {
               statusCheckRollup {
-                contexts(first: 100) {
+                contexts(first: 100, after: $cursor) {
                   nodes {
                     __typename
                     ... on CheckRun {
@@ -99,6 +99,10 @@ export const PR_SNAPSHOT_QUERY = `
                     ... on StatusContext {
                       state
                     }
+                  }
+                  pageInfo {
+                    hasNextPage
+                    endCursor
                   }
                 }
               }

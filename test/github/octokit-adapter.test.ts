@@ -110,50 +110,106 @@ test("getIssueCompetingPrs unions paginated closing refs and same-repo closing-k
   assert.deepEqual(cursors, ["closing:first", "closing:c2"]);
 });
 
-test("getPullRequestSnapshot maps CheckRun and StatusContext nodes", async () => {
+test("getPullRequestSnapshot paginates statusCheckRollup contexts across pages", async () => {
+  const cursors: string[] = [];
   const octokit = createMockOctokit({
-    graphql: async () => ({
-      repository: {
-        pullRequest: {
-          number: 10,
-          title: "Fix bug",
-          url: "https://github.com/acme/widgets/pull/10",
-          isDraft: false,
-          headRefOid: "deadbeef",
-          createdAt: "2026-12-01T01:00:00Z",
-          author: { login: "alice" },
-          commits: {
-            nodes: [
-              {
-                commit: {
-                  statusCheckRollup: {
-                    contexts: {
-                      nodes: [
-                        { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" },
-                        { __typename: "StatusContext", state: "PENDING" },
-                      ],
+    graphql: async (_query, vars) => {
+      const cursor = typeof vars?.cursor === "string" ? vars.cursor : "first";
+      cursors.push(cursor);
+      return {
+        repository: {
+          pullRequest: {
+            number: 10,
+            title: "Fix bug",
+            url: "https://github.com/acme/widgets/pull/10",
+            isDraft: false,
+            headRefOid: "deadbeef",
+            createdAt: "2026-12-01T01:00:00Z",
+            author: { login: "alice" },
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      contexts:
+                        cursor === "first"
+                          ? {
+                              nodes: [
+                                {
+                                  __typename: "CheckRun",
+                                  status: "COMPLETED",
+                                  conclusion: "SUCCESS",
+                                },
+                              ],
+                              pageInfo: { hasNextPage: true, endCursor: "chk2" },
+                            }
+                          : {
+                              nodes: [{ __typename: "StatusContext", state: "FAILURE" }],
+                              pageInfo: { hasNextPage: false, endCursor: null },
+                            },
                     },
                   },
                 },
-              },
-            ],
+              ],
+            },
           },
         },
-      },
-    }),
+      };
+    },
   });
 
   const adapter = new OctokitAdapter(octokit, repo);
   const snap = await adapter.getPullRequestSnapshot(10);
   assert.equal(snap.authorLogin, "alice");
   assert.equal(snap.headSha, "deadbeef");
-  assert.equal(snap.checks.length, 2);
-  assert.deepEqual(snap.checks[0], {
-    kind: "check_run",
-    status: "COMPLETED",
-    conclusion: "SUCCESS",
+  assert.deepEqual(cursors, ["first", "chk2"]);
+  assert.deepEqual(snap.checks, [
+    { kind: "check_run", status: "COMPLETED", conclusion: "SUCCESS" },
+    { kind: "status_context", state: "FAILURE" },
+  ]);
+});
+
+test("findOpenPrsByCommit paginates beyond page 1 and getActorLogin falls back on 403", async () => {
+  let commitCalls = 0;
+  const octokit = createMockOctokit({
+    request: async (route) => {
+      if (route === "GET /user") {
+        const err = new Error("Resource not accessible by integration") as Error & {
+          status?: number;
+        };
+        err.status = 403;
+        throw err;
+      }
+      commitCalls++;
+      if (commitCalls === 1) {
+        return {
+          data: Array.from({ length: 100 }, (_, i) => ({ number: i + 1, state: "closed" })),
+        };
+      }
+      return { data: [{ number: 101, state: "open" }] };
+    },
   });
-  assert.deepEqual(snap.checks[1], { kind: "status_context", state: "PENDING" });
+
+  const adapter = new OctokitAdapter(octokit, repo);
+  assert.equal(await adapter.getActorLogin(), "github-actions[bot]");
+  assert.deepEqual(await adapter.findOpenPrsByCommit("abc"), [101]);
+  assert.equal(commitCalls, 2);
+});
+
+test("getAuthorMergedPrCounts does not retry plain permission 403", async () => {
+  let calls = 0;
+  const octokit = createMockOctokit({
+    request: async () => {
+      calls++;
+      const err = new Error("Forbidden") as Error & { status?: number };
+      err.status = 403;
+      throw err;
+    },
+  });
+  const adapter = new OctokitAdapter(octokit, repo, { maxRetryDelayMs: 5 });
+  const counts = await adapter.getAuthorMergedPrCounts(["alice"]);
+  assert.equal(calls, 1);
+  assert.deepEqual(counts.get("alice"), { kind: "unavailable" });
 });
 
 test("getPullRequestFiles paginates up to 3,000 files and flags truncated", async () => {

@@ -28,6 +28,7 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened, closed, ready_for_review, converted_to_draft, edited]
   workflow_run:
+    workflows: ["CI"] # list your repo's CI workflow name(s)
     types: [completed]
   issue_comment:
     types: [created]
@@ -51,7 +52,7 @@ jobs:
   triage:
     runs-on: ubuntu-latest
     steps:
-      - uses: <owner>/pr-matrix@main
+      - uses: <owner>/pr-matrix@<commit-sha> # pin to a commit SHA in production
         with:
           github-token: ${{ github.token }}
           issue-number: ${{ inputs.issue-number }}

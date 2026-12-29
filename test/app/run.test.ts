@@ -61,7 +61,7 @@ test("creates comment once, skips identical PATCH, and deduplicates author looku
   assert.equal(second.unchanged, 1);
 });
 
-test("ignores spoofed non-bot marker comment and falls back to POST on 403", async () => {
+test("ignores spoofed user and third-party bot marker comments and falls back to POST on 403", async () => {
   const gh = new FakeGitHubAdapter();
   seedTwoPrs(gh);
   gh.comments.set(42, [
@@ -70,16 +70,27 @@ test("ignores spoofed non-bot marker comment and falls back to POST on 403", asy
       body: `${formatMarker(42)}\nspoofed`,
       authorLogin: "attacker",
       authorType: "User",
-      viewerCanUpdate: false,
+    },
+    {
+      id: 2,
+      body: `${formatMarker(42)}\nquoted by renovate`,
+      authorLogin: "renovate[bot]",
+      authorType: "Bot",
     },
   ]);
 
   const res = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
   assert.equal(res.created, 1);
   assert.equal(res.updated, 0);
-  assert.ok(res.warnings.some((w) => /non-bot|spoofed|ignoring/i.test(w)));
+  assert.ok(res.warnings.some((w) => /ignoring/i.test(w)));
 
-  // Now simulate bot-owned comment returning 403 on update
+  // Second run must update our own comment, NOT re-select renovate[bot]'s lower-ID comment.
+  const second = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
+  assert.equal(second.created, 0);
+  assert.equal(second.updated, 0);
+  assert.equal(second.unchanged, 1);
+
+  // Now simulate actor-owned comment returning 403 on update
   const gh2 = new FakeGitHubAdapter();
   seedTwoPrs(gh2);
   gh2.comments.set(42, [
@@ -88,7 +99,6 @@ test("ignores spoofed non-bot marker comment and falls back to POST on 403", asy
       body: `${formatMarker(42)}\nold`,
       authorLogin: "github-actions[bot]",
       authorType: "Bot",
-      viewerCanUpdate: true,
     },
   ]);
   gh2.failUpdateIds.add(2);
@@ -123,7 +133,6 @@ test("updates existing comment in place below threshold and does nothing when no
       body: `${formatMarker(42)}\nstale matrix`,
       authorLogin: "github-actions[bot]",
       authorType: "Bot",
-      viewerCanUpdate: true,
     },
   ]);
   const updated = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
@@ -169,4 +178,40 @@ test("skips ghost author lookup and degrades search errors to unavailable", asyn
   assert.ok(res.warnings.some((w) => /author merged PR count/i.test(w)));
   const body = gh.comments.get(77)?.[0]?.body ?? "";
   assert.ok(body.includes("n/a"));
+});
+
+test("bounds concurrent PR snapshot fetches to at most 5 in flight", async () => {
+  const gh = new FakeGitHubAdapter();
+  const prNumbers = Array.from({ length: 12 }, (_, i) => i + 1);
+  gh.issues.set(88, { issueCreatedAt: "2026-12-01T00:00:00Z", prNumbers });
+  for (const num of prNumbers) {
+    gh.prs.set(num, {
+      number: num,
+      title: `PR ${num}`,
+      url: `https://github.com/acme/widgets/pull/${num}`,
+      authorLogin: "alice",
+      isDraft: false,
+      headSha: `sha${num}`,
+      createdAt: "2026-12-01T01:00:00Z",
+      checks: [],
+    });
+    gh.files.set(num, { files: [], truncated: false });
+  }
+
+  let active = 0;
+  let maxActive = 0;
+  const orig = gh.getPullRequestSnapshot.bind(gh);
+  gh.getPullRequestSnapshot = async (n) => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, 5));
+    try {
+      return await orig(n);
+    } finally {
+      active--;
+    }
+  };
+
+  await runPrMatrix(config, { kind: "issue", issueNumber: 88 }, gh);
+  assert.ok(maxActive <= 5, `expected maxActive <= 5, got ${maxActive}`);
 });

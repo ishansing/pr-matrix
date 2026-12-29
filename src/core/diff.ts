@@ -21,9 +21,14 @@ function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-export function isIgnoredFile(rawPath: string): boolean {
+function normalizePathAndBase(rawPath: string): { path: string; base: string } {
   const path = normalizePath(rawPath).toLowerCase();
   const base = path.slice(path.lastIndexOf("/") + 1);
+  return { path, base };
+}
+
+export function isIgnoredFile(rawPath: string): boolean {
+  const { path, base } = normalizePathAndBase(rawPath);
   if (IGNORED_BASENAMES.has(base)) return true;
   if (IGNORED_SUFFIXES.some((suffix) => path.endsWith(suffix))) return true;
   if (path.startsWith("dist/") || path.includes("/dist/")) return true;
@@ -31,8 +36,7 @@ export function isIgnoredFile(rawPath: string): boolean {
 }
 
 export function isTestFile(rawPath: string): boolean {
-  const path = normalizePath(rawPath).toLowerCase();
-  const base = path.slice(path.lastIndexOf("/") + 1);
+  const { path, base } = normalizePathAndBase(rawPath);
   if (
     path.includes("/__tests__/") ||
     path.startsWith("__tests__/") ||
@@ -58,7 +62,7 @@ interface PreparedPr {
   number: number;
   lineTokens: Set<string>;
   filePaths: Set<string>;
-  missingPatch: boolean;
+  usePathFallback: boolean;
 }
 
 function jaccard(a: Set<string>, b: Set<string>): number {
@@ -75,7 +79,7 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 function preparePr(pr: { number: number; files: DiffFile[] }): PreparedPr {
   const lineTokens = new Set<string>();
   const filePaths = new Set<string>();
-  let missingPatch = false;
+  let usePathFallback = false;
   let seenLines = 0;
 
   for (const file of pr.files) {
@@ -83,15 +87,19 @@ function preparePr(pr: { number: number; files: DiffFile[] }): PreparedPr {
     const normPath = normalizePath(file.filename);
     filePaths.add(normPath);
 
+    if (usePathFallback && seenLines >= MAX_TOKENIZED_LINES_PER_PR) {
+      continue;
+    }
+
     if (typeof file.patch !== "string") {
-      missingPatch = true;
+      usePathFallback = true;
       continue;
     }
 
     const lines = file.patch.split(/\r?\n/);
     for (const line of lines) {
       if (seenLines >= MAX_TOKENIZED_LINES_PER_PR) {
-        missingPatch = true;
+        usePathFallback = true;
         break;
       }
       if (
@@ -108,7 +116,7 @@ function preparePr(pr: { number: number; files: DiffFile[] }): PreparedPr {
     }
   }
 
-  return { number: pr.number, lineTokens, filePaths, missingPatch };
+  return { number: pr.number, lineTokens, filePaths, usePathFallback };
 }
 
 export function computePairwiseSimilarity(
@@ -126,7 +134,7 @@ export function computePairwiseSimilarity(
       if (i === j) continue;
       const other = prepared[j];
       if (!other) continue;
-      const partial = current.missingPatch || other.missingPatch;
+      const partial = current.usePathFallback || other.usePathFallback;
       const similarity = partial
         ? jaccard(current.filePaths, other.filePaths)
         : jaccard(current.lineTokens, other.lineTokens);

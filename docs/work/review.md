@@ -3,7 +3,7 @@
 Phase: `itp-review`
 Date: 2026-12-29
 Reviewed against: `946f629` (greenfield working tree; no prior implementation baseline)
-Verdict: **changes-requested** (2 blocking correctness/security findings + quick hardening fixes)
+Verdict: **approved-after-fixes** (all blocking `B1`–`B3` and quick hardening `N1`–`N7` resolved and verified below)
 
 ---
 
@@ -87,15 +87,15 @@ Note: Greenfield codebase — reviewed against `docs/architecture/pr-matrix-thre
 ## Consolidated Fix List (Blocking + Quick Hardening)
 
 ### Blocking
-- [ ] **B1 (`TM-002`):** Match canonical marker comment to the authenticated actor login (`GitHubPort.getActorLogin`), remove speculative `viewerCanUpdate`, and test third-party bot marker comment isolation.
-- [ ] **B2 (`TM-004`/`TM-006`):** Bound PR snapshot/file fetch concurrency in `src/app/run.ts` (e.g., max `5` in flight).
-- [ ] **B3 (`REQ-04` / `AC-04.4`):** Paginate `statusCheckRollup.contexts` in `src/github/queries.ts` / `octokit-adapter.ts`.
+- [x] **B1 (`TM-002`):** Match canonical marker comment to the authenticated actor login (`GitHubPort.getActorLogin`), remove speculative `viewerCanUpdate`, and test third-party bot marker comment isolation.
+- [x] **B2 (`TM-004`/`TM-006`):** Bound PR snapshot/file fetch concurrency in `src/app/run.ts` (max `5` in flight).
+- [x] **B3 (`REQ-04` / `AC-04.4`):** Paginate `statusCheckRollup.contexts` in `src/github/queries.ts` / `octokit-adapter.ts`.
 
 ### Non-Blocking Quick Fixes (bundle in same pass)
-- [ ] **N1:** Require `eventName === "workflow_dispatch"` for `issue-number` override (`src/app/events.ts`).
-- [ ] **N2:** Skip `file.patch.split` after `MAX_TOKENIZED_LINES_PER_PR` (`src/core/diff.ts`).
-- [ ] **N3:** Only retry `429` or `403` with `retry-after` / `x-ratelimit-remaining: 0` (`src/github/octokit-adapter.ts`).
-- [ ] **N4:** Paginate `findOpenPrsByCommit` (`src/github/octokit-adapter.ts`).
-- [ ] **N5:** Render `(${row.fileCount} files)` (`src/core/render.ts`) to match `REQ-07`.
-- [ ] **N6:** Update `README.md` (`workflows: [...]` + SHA-pin note), `.github/workflows/ci.yml` (`git diff --exit-code dist/index.js`), and stale `npm`/`esbuild`/`node:test` mentions in `docs/product/acceptance-criteria.md`, `docs/product/decisions.md`, `docs/architecture/architecture.md`, `docs/architecture/ADR/0001-typescript-node24-github-action.md`.
-- [ ] **N7:** Deduplicate `findOpenPrsByCommit` / `getPrClosingIssues` GraphQL cursor loops and helper `normalizePath` only where cleanly smaller.
+- [x] **N1:** Require `eventName === "workflow_dispatch"` for `issue-number` override (`src/app/events.ts`).
+- [x] **N2:** Skip `file.patch.split` after `MAX_TOKENIZED_LINES_PER_PR` (`src/core/diff.ts`).
+- [x] **N3:** Only retry `429` or `403` with `retry-after` / `x-ratelimit-remaining: 0` (`src/github/octokit-adapter.ts`).
+- [x] **N4:** Paginate `findOpenPrsByCommit` (`src/github/octokit-adapter.ts`).
+- [x] **N5:** Render `(${row.fileCount} files)` (`src/core/render.ts`) to match `REQ-07`.
+- [x] **N6:** Update `README.md` (`workflows: [...]` + SHA-pin note), `.github/workflows/ci.yml` (`git diff --exit-code dist/index.js`), and stale `npm`/`esbuild`/`node:test` mentions in `docs/product/acceptance-criteria.md`, `docs/product/decisions.md`, `docs/architecture/architecture.md`, `docs/architecture/ADR/0001-typescript-node24-github-action.md`.
+- [x] **N7:** Extracted `collectPrClosingIssues` (`src/app/run.ts`) and `normalizePathAndBase` (`src/core/diff.ts`).

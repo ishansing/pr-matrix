@@ -82,7 +82,9 @@ export function authorizeAndParseEvent(
   config: ActionConfig,
 ): ParsedTrigger | null {
   if (config.issueNumberOverride !== null) {
-    return { kind: "issue", issueNumber: config.issueNumberOverride };
+    return eventName === "workflow_dispatch"
+      ? { kind: "issue", issueNumber: config.issueNumberOverride }
+      : null;
   }
 
   const data = asRecord(payload);

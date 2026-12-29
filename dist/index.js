@@ -8316,7 +8316,7 @@ function asRecord(value) {
 }
 function authorizeAndParseEvent(eventName, payload, config) {
   if (config.issueNumberOverride !== null) {
-    return { kind: "issue", issueNumber: config.issueNumberOverride };
+    return eventName === "workflow_dispatch" ? { kind: "issue", issueNumber: config.issueNumberOverride } : null;
   }
   const data = asRecord(payload);
   if (!data)
@@ -8479,9 +8479,13 @@ var MAX_TOKENIZED_LINES_PER_PR = 5000;
 function normalizePath(path) {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
-function isIgnoredFile(rawPath) {
+function normalizePathAndBase(rawPath) {
   const path = normalizePath(rawPath).toLowerCase();
   const base = path.slice(path.lastIndexOf("/") + 1);
+  return { path, base };
+}
+function isIgnoredFile(rawPath) {
+  const { path, base } = normalizePathAndBase(rawPath);
   if (IGNORED_BASENAMES.has(base))
     return true;
   if (IGNORED_SUFFIXES.some((suffix) => path.endsWith(suffix)))
@@ -8491,8 +8495,7 @@ function isIgnoredFile(rawPath) {
   return false;
 }
 function isTestFile(rawPath) {
-  const path = normalizePath(rawPath).toLowerCase();
-  const base = path.slice(path.lastIndexOf("/") + 1);
+  const { path, base } = normalizePathAndBase(rawPath);
   if (path.includes("/__tests__/") || path.startsWith("__tests__/") || path.includes("/tests/") || path.startsWith("tests/") || path.includes("/test/") || path.startsWith("test/")) {
     return true;
   }
@@ -8513,21 +8516,24 @@ function jaccard(a, b) {
 function preparePr(pr) {
   const lineTokens = new Set;
   const filePaths = new Set;
-  let missingPatch = false;
+  let usePathFallback = false;
   let seenLines = 0;
   for (const file of pr.files) {
     if (isIgnoredFile(file.filename))
       continue;
     const normPath = normalizePath(file.filename);
     filePaths.add(normPath);
+    if (usePathFallback && seenLines >= MAX_TOKENIZED_LINES_PER_PR) {
+      continue;
+    }
     if (typeof file.patch !== "string") {
-      missingPatch = true;
+      usePathFallback = true;
       continue;
     }
     const lines = file.patch.split(/\r?\n/);
     for (const line of lines) {
       if (seenLines >= MAX_TOKENIZED_LINES_PER_PR) {
-        missingPatch = true;
+        usePathFallback = true;
         break;
       }
       if ((line.startsWith("+") || line.startsWith("-")) && !line.startsWith("+++") && !line.startsWith("---")) {
@@ -8539,7 +8545,7 @@ function preparePr(pr) {
       }
     }
   }
-  return { number: pr.number, lineTokens, filePaths, missingPatch };
+  return { number: pr.number, lineTokens, filePaths, usePathFallback };
 }
 function computePairwiseSimilarity(prs) {
   const prepared = prs.map(preparePr);
@@ -8555,7 +8561,7 @@ function computePairwiseSimilarity(prs) {
       const other = prepared[j];
       if (!other)
         continue;
-      const partial = current.missingPatch || other.missingPatch;
+      const partial = current.usePathFallback || other.usePathFallback;
       const similarity = partial ? jaccard(current.filePaths, other.filePaths) : jaccard(current.lineTokens, other.lineTokens);
       if (best === null || similarity > best.similarity || similarity === best.similarity && other.number < best.prNumber) {
         best = { prNumber: other.number, similarity, partial };
@@ -8736,7 +8742,8 @@ function formatMergedCount(count) {
   return "n/a";
 }
 function formatDiffCell(row) {
-  const parts = [`+${row.additions}/-${row.deletions} (${row.fileCount}f)`];
+  const fileLabel = row.fileCount === 1 ? "1 file" : `${row.fileCount} files`;
+  const parts = [`+${row.additions}/-${row.deletions} (${fileLabel})`];
   if (row.ignoredFileCount > 0)
     parts.push(`${row.ignoredFileCount} ignored`);
   if (row.filesTruncated)
@@ -8832,38 +8839,51 @@ _Automated deterministic triage via \`pr-matrix\` (read/comment only)._`;
 
 // src/app/run.ts
 var MAX_AFFECTED_ISSUES_PER_EVENT = 10;
+var MAX_PR_FETCH_CONCURRENCY = 5;
 function isHttpStatus(err, status) {
   return typeof err === "object" && err !== null && "status" in err && err.status === status;
 }
-function isCanonicalCandidate(comment, marker) {
-  if (!comment.body.includes(marker))
-    return false;
-  if (comment.viewerCanUpdate === true)
-    return true;
-  return comment.authorType.toLowerCase() === "bot";
-}
-function selectCanonicalComment(comments, marker, issueNumber, warnings) {
+function selectCanonicalComment(comments, marker, actorLogin, issueNumber, warnings) {
+  const actor = actorLogin.toLowerCase();
   const matching = comments.filter((c) => c.body.includes(marker));
-  const trusted = matching.filter((c) => isCanonicalCandidate(c, marker));
+  const trusted = matching.filter((c) => c.authorLogin.toLowerCase() === actor);
   if (matching.length > trusted.length) {
-    warnings.push(`Ignoring ${matching.length - trusted.length} non-bot comment(s) containing marker for issue #${issueNumber}`);
+    warnings.push(`Ignoring ${matching.length - trusted.length} comment(s) containing marker from other author(s) on issue #${issueNumber}`);
   }
   if (trusted.length === 0)
     return null;
   trusted.sort((a, b) => a.id - b.id);
   return trusted[0] ?? null;
 }
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      const item = items[idx];
+      if (item === undefined)
+        continue;
+      results[idx] = await fn(item);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+async function collectPrClosingIssues(config, github, prNumber, issues, bodyFallback = "") {
+  const closing = await github.getPrClosingIssues(prNumber);
+  for (const num of closing.issueNumbers)
+    issues.add(num);
+  for (const num of extractClosingIssueNumbers(bodyFallback || closing.body, config.repo)) {
+    issues.add(num);
+  }
+}
 async function resolveAffectedIssues(config, trigger, github, warnings) {
   if (trigger.kind === "issue")
     return [trigger.issueNumber];
   const issues = new Set;
   if (trigger.kind === "pull_request") {
-    const closing = await github.getPrClosingIssues(trigger.prNumber);
-    for (const num of closing.issueNumbers)
-      issues.add(num);
-    for (const num of extractClosingIssueNumbers(trigger.body || closing.body, config.repo)) {
-      issues.add(num);
-    }
+    await collectPrClosingIssues(config, github, trigger.prNumber, issues, trigger.body);
     if (trigger.previousBody) {
       for (const num of extractClosingIssueNumbers(trigger.previousBody, config.repo)) {
         issues.add(num);
@@ -8875,12 +8895,7 @@ async function resolveAffectedIssues(config, trigger, github, warnings) {
       prNumbers = await github.findOpenPrsByCommit(trigger.headSha);
     }
     for (const prNumber of prNumbers) {
-      const closing = await github.getPrClosingIssues(prNumber);
-      for (const num of closing.issueNumbers)
-        issues.add(num);
-      for (const num of extractClosingIssueNumbers(closing.body, config.repo)) {
-        issues.add(num);
-      }
+      await collectPrClosingIssues(config, github, prNumber, issues);
     }
   }
   const sorted = [...issues].sort((a, b) => a - b);
@@ -8900,24 +8915,27 @@ async function runPrMatrix(config, trigger, github) {
     warnings: []
   };
   const issueNumbers = await resolveAffectedIssues(config, trigger, github, summary.warnings);
+  if (issueNumbers.length === 0)
+    return summary;
+  const actorLogin = await github.getActorLogin();
   for (const issueNumber of issueNumbers) {
     summary.issuesProcessed++;
     const marker = formatMarker(issueNumber);
     const { issueCreatedAt, prNumbers } = await github.getIssueCompetingPrs(issueNumber);
     const uniquePrNumbers = [...new Set(prNumbers)].sort((a, b) => a - b);
     const comments = await github.listIssueComments(issueNumber);
-    const canonical = selectCanonicalComment(comments, marker, issueNumber, summary.warnings);
+    const canonical = selectCanonicalComment(comments, marker, actorLogin, issueNumber, summary.warnings);
     if (uniquePrNumbers.length < config.minPrs && canonical === null) {
       summary.skippedBelowThreshold++;
       continue;
     }
-    const snapshots = await Promise.all(uniquePrNumbers.map(async (prNumber) => {
+    const snapshots = await mapWithConcurrency(uniquePrNumbers, MAX_PR_FETCH_CONCURRENCY, async (prNumber) => {
       const [raw, fileResult] = await Promise.all([
         github.getPullRequestSnapshot(prNumber),
         github.getPullRequestFiles(prNumber)
       ]);
       return { raw, fileResult };
-    }));
+    });
     const uniqueAuthors = [
       ...new Set(snapshots.map((s) => s.raw.authorLogin).filter((login) => login.length > 0 && login.toLowerCase() !== "ghost"))
     ];
@@ -9047,7 +9065,7 @@ var ISSUE_CROSS_REFS_QUERY = `
   }
 `;
 var PR_SNAPSHOT_QUERY = `
-  query PrSnapshot($owner: String!, $repo: String!, $number: Int!) {
+  query PrSnapshot($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $number) {
         number
@@ -9063,7 +9081,7 @@ var PR_SNAPSHOT_QUERY = `
           nodes {
             commit {
               statusCheckRollup {
-                contexts(first: 100) {
+                contexts(first: 100, after: $cursor) {
                   nodes {
                     __typename
                     ... on CheckRun {
@@ -9073,6 +9091,10 @@ var PR_SNAPSHOT_QUERY = `
                     ... on StatusContext {
                       state
                     }
+                  }
+                  pageInfo {
+                    hasNextPage
+                    endCursor
                   }
                 }
               }
@@ -9097,6 +9119,10 @@ function parseRetryAfterMs(err, maxDelayMs) {
     return null;
   const headers = err.response?.headers;
   const raw = headers?.["retry-after"];
+  const remaining = headers?.["x-ratelimit-remaining"];
+  const isRateLimit = status === 429 || raw !== undefined || String(remaining) === "0";
+  if (!isRateLimit)
+    return null;
   const seconds = typeof raw === "string" || typeof raw === "number" ? Number(raw) : 1;
   if (!Number.isFinite(seconds) || seconds < 0)
     return Math.min(1000, maxDelayMs);
@@ -9112,10 +9138,29 @@ class OctokitAdapter {
   octokit;
   repo;
   maxRetryDelayMs;
+  cachedActorLogin = null;
   constructor(octokit, repo, opts = {}) {
     this.octokit = octokit;
     this.repo = repo;
     this.maxRetryDelayMs = opts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  }
+  async getActorLogin() {
+    if (this.cachedActorLogin !== null)
+      return this.cachedActorLogin;
+    try {
+      const resp = await this.octokit.request("GET /user");
+      const login = resp.data?.login;
+      if (typeof login === "string" && login.length > 0) {
+        this.cachedActorLogin = login;
+        return login;
+      }
+    } catch (err) {
+      const status = typeof err === "object" && err !== null ? err.status : null;
+      if (status !== 403)
+        throw err;
+    }
+    this.cachedActorLogin = "github-actions[bot]";
+    return this.cachedActorLogin;
   }
   async getPrClosingIssues(prNumber) {
     const currentRepo = `${this.repo.owner}/${this.repo.repo}`.toLowerCase();
@@ -9150,20 +9195,27 @@ class OctokitAdapter {
     return { body, issueNumbers: [...issueNumbers].sort((a, b) => a - b) };
   }
   async findOpenPrsByCommit(sha) {
-    const resp = await this.octokit.request("GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls", {
-      owner: this.repo.owner,
-      repo: this.repo.repo,
-      commit_sha: sha,
-      per_page: PER_PAGE
-    });
-    const rows = Array.isArray(resp.data) ? resp.data : [];
-    const open = [];
-    for (const row of rows) {
-      if (typeof row === "object" && row !== null && row.state === "open" && typeof row.number === "number") {
-        open.push(row.number);
+    const open = new Set;
+    let page = 1;
+    while (true) {
+      const resp = await this.octokit.request("GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls", {
+        owner: this.repo.owner,
+        repo: this.repo.repo,
+        commit_sha: sha,
+        per_page: PER_PAGE,
+        page
+      });
+      const rows = Array.isArray(resp.data) ? resp.data : [];
+      for (const row of rows) {
+        if (typeof row === "object" && row !== null && row.state === "open" && typeof row.number === "number") {
+          open.add(row.number);
+        }
       }
+      if (rows.length < PER_PAGE)
+        break;
+      page++;
     }
-    return [...new Set(open)].sort((a, b) => a - b);
+    return [...open].sort((a, b) => a - b);
   }
   async getIssueCompetingPrs(issueNumber) {
     const prNumbers = new Set;
@@ -9224,41 +9276,54 @@ class OctokitAdapter {
     };
   }
   async getPullRequestSnapshot(prNumber) {
-    const resp = await this.octokit.graphql(PR_SNAPSHOT_QUERY, {
-      owner: this.repo.owner,
-      repo: this.repo.repo,
-      number: prNumber
-    });
-    const pr = resp.repository?.pullRequest;
-    if (!pr) {
+    const checks = [];
+    let metadata = null;
+    let cursor = null;
+    while (true) {
+      const resp = await this.octokit.graphql(PR_SNAPSHOT_QUERY, {
+        owner: this.repo.owner,
+        repo: this.repo.repo,
+        number: prNumber,
+        cursor
+      });
+      const pr = resp.repository?.pullRequest;
+      if (!pr) {
+        throw new Error(`Pull request #${prNumber} not found`);
+      }
+      if (metadata === null) {
+        metadata = {
+          number: pr.number,
+          title: pr.title,
+          url: pr.url,
+          authorLogin: pr.author?.login ?? "ghost",
+          isDraft: pr.isDraft,
+          headSha: pr.headRefOid,
+          createdAt: pr.createdAt
+        };
+      }
+      const conn = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+      for (const ctx of conn?.nodes ?? []) {
+        if (ctx?.__typename === "CheckRun") {
+          checks.push({
+            kind: "check_run",
+            status: ctx.status ?? null,
+            conclusion: ctx.conclusion ?? null
+          });
+        } else if (ctx?.__typename === "StatusContext") {
+          checks.push({
+            kind: "status_context",
+            state: ctx.state ?? null
+          });
+        }
+      }
+      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor)
+        break;
+      cursor = conn.pageInfo.endCursor;
+    }
+    if (metadata === null) {
       throw new Error(`Pull request #${prNumber} not found`);
     }
-    const rawContexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
-    const checks = [];
-    for (const ctx of rawContexts) {
-      if (ctx?.__typename === "CheckRun") {
-        checks.push({
-          kind: "check_run",
-          status: ctx.status ?? null,
-          conclusion: ctx.conclusion ?? null
-        });
-      } else if (ctx?.__typename === "StatusContext") {
-        checks.push({
-          kind: "status_context",
-          state: ctx.state ?? null
-        });
-      }
-    }
-    return {
-      number: pr.number,
-      title: pr.title,
-      url: pr.url,
-      authorLogin: pr.author?.login ?? "ghost",
-      isDraft: pr.isDraft,
-      headSha: pr.headRefOid,
-      createdAt: pr.createdAt,
-      checks
-    };
+    return { ...metadata, checks };
   }
   async getPullRequestFiles(prNumber) {
     const files = [];

@@ -6,6 +6,7 @@ import type { GitHubPort, IssueComment } from "../github/port.ts";
 import type { ActionConfig, ParsedTrigger } from "./events.ts";
 
 const MAX_AFFECTED_ISSUES_PER_EVENT = 10;
+const MAX_PR_FETCH_CONCURRENCY = 5;
 
 export interface RunSummary {
   issuesProcessed: number;
@@ -25,28 +26,58 @@ function isHttpStatus(err: unknown, status: number): boolean {
   );
 }
 
-function isCanonicalCandidate(comment: IssueComment, marker: string): boolean {
-  if (!comment.body.includes(marker)) return false;
-  if (comment.viewerCanUpdate === true) return true;
-  return comment.authorType.toLowerCase() === "bot";
-}
-
 function selectCanonicalComment(
   comments: IssueComment[],
   marker: string,
+  actorLogin: string,
   issueNumber: number,
   warnings: string[],
 ): IssueComment | null {
+  const actor = actorLogin.toLowerCase();
   const matching = comments.filter((c) => c.body.includes(marker));
-  const trusted = matching.filter((c) => isCanonicalCandidate(c, marker));
+  const trusted = matching.filter((c) => c.authorLogin.toLowerCase() === actor);
   if (matching.length > trusted.length) {
     warnings.push(
-      `Ignoring ${matching.length - trusted.length} non-bot comment(s) containing marker for issue #${issueNumber}`,
+      `Ignoring ${matching.length - trusted.length} comment(s) containing marker from other author(s) on issue #${issueNumber}`,
     );
   }
   if (trusted.length === 0) return null;
   trusted.sort((a, b) => a.id - b.id);
   return trusted[0] ?? null;
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      const item = items[idx];
+      if (item === undefined) continue;
+      results[idx] = await fn(item);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function collectPrClosingIssues(
+  config: ActionConfig,
+  github: GitHubPort,
+  prNumber: number,
+  issues: Set<number>,
+  bodyFallback = "",
+): Promise<void> {
+  const closing = await github.getPrClosingIssues(prNumber);
+  for (const num of closing.issueNumbers) issues.add(num);
+  for (const num of extractClosingIssueNumbers(bodyFallback || closing.body, config.repo)) {
+    issues.add(num);
+  }
 }
 
 async function resolveAffectedIssues(
@@ -60,11 +91,7 @@ async function resolveAffectedIssues(
   const issues = new Set<number>();
 
   if (trigger.kind === "pull_request") {
-    const closing = await github.getPrClosingIssues(trigger.prNumber);
-    for (const num of closing.issueNumbers) issues.add(num);
-    for (const num of extractClosingIssueNumbers(trigger.body || closing.body, config.repo)) {
-      issues.add(num);
-    }
+    await collectPrClosingIssues(config, github, trigger.prNumber, issues, trigger.body);
     if (trigger.previousBody) {
       for (const num of extractClosingIssueNumbers(trigger.previousBody, config.repo)) {
         issues.add(num);
@@ -76,11 +103,7 @@ async function resolveAffectedIssues(
       prNumbers = await github.findOpenPrsByCommit(trigger.headSha);
     }
     for (const prNumber of prNumbers) {
-      const closing = await github.getPrClosingIssues(prNumber);
-      for (const num of closing.issueNumbers) issues.add(num);
-      for (const num of extractClosingIssueNumbers(closing.body, config.repo)) {
-        issues.add(num);
-      }
+      await collectPrClosingIssues(config, github, prNumber, issues);
     }
   }
 
@@ -109,6 +132,8 @@ export async function runPrMatrix(
   };
 
   const issueNumbers = await resolveAffectedIssues(config, trigger, github, summary.warnings);
+  if (issueNumbers.length === 0) return summary;
+  const actorLogin = await github.getActorLogin();
 
   for (const issueNumber of issueNumbers) {
     summary.issuesProcessed++;
@@ -116,21 +141,29 @@ export async function runPrMatrix(
     const { issueCreatedAt, prNumbers } = await github.getIssueCompetingPrs(issueNumber);
     const uniquePrNumbers = [...new Set(prNumbers)].sort((a, b) => a - b);
     const comments = await github.listIssueComments(issueNumber);
-    const canonical = selectCanonicalComment(comments, marker, issueNumber, summary.warnings);
+    const canonical = selectCanonicalComment(
+      comments,
+      marker,
+      actorLogin,
+      issueNumber,
+      summary.warnings,
+    );
 
     if (uniquePrNumbers.length < config.minPrs && canonical === null) {
       summary.skippedBelowThreshold++;
       continue;
     }
 
-    const snapshots = await Promise.all(
-      uniquePrNumbers.map(async (prNumber) => {
+    const snapshots = await mapWithConcurrency(
+      uniquePrNumbers,
+      MAX_PR_FETCH_CONCURRENCY,
+      async (prNumber) => {
         const [raw, fileResult] = await Promise.all([
           github.getPullRequestSnapshot(prNumber),
           github.getPullRequestFiles(prNumber),
         ]);
         return { raw, fileResult };
-      }),
+      },
     );
 
     const uniqueAuthors = [

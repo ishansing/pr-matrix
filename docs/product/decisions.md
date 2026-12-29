@@ -13,7 +13,7 @@ Status: All high-impact product, delivery, and stack decisions resolved.
 - `GET /commits/{ref}/check-runs` misses legacy commit statuses; pair with `GET /commits/{ref}/status` or use GraphQL `statusCheckRollup`.
 - REST `/search/issues` has a separate 30 req/min authenticated limit and 1,000-result cap; deleted accounts collapse to `ghost`.
 - Issue comment bodies cap at 65,536 characters (including hidden HTML markers).
-- GitHub Actions JS actions target `node24`; built-in `node:test` is stable; `octokit` is GitHub's official SDK.
+- GitHub Actions JS actions target `node24`; `octokit` is GitHub's official SDK; Bun supports `node:test`, `bun test`, and `bun build --target=node`.
 
 ## Resolved Decisions
 

@@ -38,6 +38,9 @@ function parseRetryAfterMs(err: unknown, maxDelayMs: number): number | null {
   if (status !== 403 && status !== 429) return null;
   const headers = (err as { response?: { headers?: Record<string, unknown> } }).response?.headers;
   const raw = headers?.["retry-after"];
+  const remaining = headers?.["x-ratelimit-remaining"];
+  const isRateLimit = status === 429 || raw !== undefined || String(remaining) === "0";
+  if (!isRateLimit) return null;
   const seconds = typeof raw === "string" || typeof raw === "number" ? Number(raw) : 1;
   if (!Number.isFinite(seconds) || seconds < 0) return Math.min(1000, maxDelayMs);
   return Math.min(seconds * 1000, maxDelayMs);
@@ -52,11 +55,30 @@ export class OctokitAdapter implements GitHubPort {
   private readonly octokit: OctokitLike;
   private readonly repo: RepoRef;
   private readonly maxRetryDelayMs: number;
+  private cachedActorLogin: string | null = null;
 
   constructor(octokit: OctokitLike, repo: RepoRef, opts: OctokitAdapterOptions = {}) {
     this.octokit = octokit;
     this.repo = repo;
     this.maxRetryDelayMs = opts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  }
+
+  async getActorLogin(): Promise<string> {
+    if (this.cachedActorLogin !== null) return this.cachedActorLogin;
+    try {
+      const resp = await this.octokit.request("GET /user");
+      const login = (resp.data as { login?: unknown } | null)?.login;
+      if (typeof login === "string" && login.length > 0) {
+        this.cachedActorLogin = login;
+        return login;
+      }
+    } catch (err) {
+      const status =
+        typeof err === "object" && err !== null ? (err as { status?: unknown }).status : null;
+      if (status !== 403) throw err;
+    }
+    this.cachedActorLogin = "github-actions[bot]";
+    return this.cachedActorLogin;
   }
 
   async getPrClosingIssues(prNumber: number): Promise<{ body: string; issueNumbers: number[] }> {
@@ -104,28 +126,36 @@ export class OctokitAdapter implements GitHubPort {
   }
 
   async findOpenPrsByCommit(sha: string): Promise<number[]> {
-    const resp = await this.octokit.request(
-      "GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls",
-      {
-        owner: this.repo.owner,
-        repo: this.repo.repo,
-        commit_sha: sha,
-        per_page: PER_PAGE,
-      },
-    );
-    const rows = Array.isArray(resp.data) ? resp.data : [];
-    const open: number[] = [];
-    for (const row of rows) {
-      if (
-        typeof row === "object" &&
-        row !== null &&
-        (row as { state?: unknown }).state === "open" &&
-        typeof (row as { number?: unknown }).number === "number"
-      ) {
-        open.push((row as { number: number }).number);
+    const open = new Set<number>();
+    let page = 1;
+
+    while (true) {
+      const resp = await this.octokit.request(
+        "GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls",
+        {
+          owner: this.repo.owner,
+          repo: this.repo.repo,
+          commit_sha: sha,
+          per_page: PER_PAGE,
+          page,
+        },
+      );
+      const rows = Array.isArray(resp.data) ? resp.data : [];
+      for (const row of rows) {
+        if (
+          typeof row === "object" &&
+          row !== null &&
+          (row as { state?: unknown }).state === "open" &&
+          typeof (row as { number?: unknown }).number === "number"
+        ) {
+          open.add((row as { number: number }).number);
+        }
       }
+      if (rows.length < PER_PAGE) break;
+      page++;
     }
-    return [...new Set(open)].sort((a, b) => a - b);
+
+    return [...open].sort((a, b) => a - b);
   }
 
   async getIssueCompetingPrs(
@@ -219,72 +249,89 @@ export class OctokitAdapter implements GitHubPort {
   }
 
   async getPullRequestSnapshot(prNumber: number): Promise<PullRequestRaw> {
-    const resp = (await this.octokit.graphql(PR_SNAPSHOT_QUERY, {
-      owner: this.repo.owner,
-      repo: this.repo.repo,
-      number: prNumber,
-    })) as {
-      repository?: {
-        pullRequest?: {
-          number: number;
-          title: string;
-          url: string;
-          isDraft: boolean;
-          headRefOid: string;
-          createdAt: string;
-          author?: { login?: string } | null;
-          commits?: {
-            nodes?: Array<{
-              commit?: {
-                statusCheckRollup?: {
-                  contexts?: {
-                    nodes?: Array<{
-                      __typename?: string;
-                      status?: string | null;
-                      conclusion?: string | null;
-                      state?: string | null;
-                    } | null>;
-                  };
-                } | null;
-              };
-            } | null>;
-          };
-        } | null;
-      };
-    };
+    const checks: CheckItem[] = [];
+    let metadata: Omit<PullRequestRaw, "checks"> | null = null;
+    let cursor: string | null = null;
 
-    const pr = resp.repository?.pullRequest;
-    if (!pr) {
+    while (true) {
+      const resp = (await this.octokit.graphql(PR_SNAPSHOT_QUERY, {
+        owner: this.repo.owner,
+        repo: this.repo.repo,
+        number: prNumber,
+        cursor,
+      })) as {
+        repository?: {
+          pullRequest?: {
+            number: number;
+            title: string;
+            url: string;
+            isDraft: boolean;
+            headRefOid: string;
+            createdAt: string;
+            author?: { login?: string } | null;
+            commits?: {
+              nodes?: Array<{
+                commit?: {
+                  statusCheckRollup?: {
+                    contexts?: {
+                      nodes?: Array<{
+                        __typename?: string;
+                        status?: string | null;
+                        conclusion?: string | null;
+                        state?: string | null;
+                      } | null>;
+                      pageInfo?: PageInfo;
+                    };
+                  } | null;
+                };
+              } | null>;
+            };
+          } | null;
+        };
+      };
+
+      const pr = resp.repository?.pullRequest;
+      if (!pr) {
+        throw new Error(`Pull request #${prNumber} not found`);
+      }
+
+      if (metadata === null) {
+        metadata = {
+          number: pr.number,
+          title: pr.title,
+          url: pr.url,
+          authorLogin: pr.author?.login ?? "ghost",
+          isDraft: pr.isDraft,
+          headSha: pr.headRefOid,
+          createdAt: pr.createdAt,
+        };
+      }
+
+      const conn = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+      for (const ctx of conn?.nodes ?? []) {
+        if (ctx?.__typename === "CheckRun") {
+          checks.push({
+            kind: "check_run",
+            status: ctx.status ?? null,
+            conclusion: ctx.conclusion ?? null,
+          });
+        } else if (ctx?.__typename === "StatusContext") {
+          checks.push({
+            kind: "status_context",
+            state: ctx.state ?? null,
+          });
+        }
+      }
+
+      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
+      cursor = conn.pageInfo.endCursor;
+    }
+
+    if (metadata === null) {
       throw new Error(`Pull request #${prNumber} not found`);
     }
 
-    const rawContexts = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
-    const checks: CheckItem[] = [];
-    for (const ctx of rawContexts) {
-      if (ctx?.__typename === "CheckRun") {
-        checks.push({
-          kind: "check_run",
-          status: ctx.status ?? null,
-          conclusion: ctx.conclusion ?? null,
-        });
-      } else if (ctx?.__typename === "StatusContext") {
-        checks.push({
-          kind: "status_context",
-          state: ctx.state ?? null,
-        });
-      }
-    }
-
-    return {
-      number: pr.number,
-      title: pr.title,
-      url: pr.url,
-      authorLogin: pr.author?.login ?? "ghost",
-      isDraft: pr.isDraft,
-      headSha: pr.headRefOid,
-      createdAt: pr.createdAt,
-      checks,
-    };
+    return { ...metadata, checks };
   }
 
   async getPullRequestFiles(prNumber: number): Promise<{ files: DiffFile[]; truncated: boolean }> {

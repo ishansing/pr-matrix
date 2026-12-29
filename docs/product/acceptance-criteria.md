@@ -55,4 +55,4 @@ Linked to [spec.md](spec.md) (`REQ-01`–`REQ-09`). Every criterion is independe
 ## REQ-09: Concurrency & Error Handling
 - [ ] **AC-09.1:** Running the action twice with identical GitHub state produces zero duplicate comments and zero unnecessary `PATCH` writes on the second run.
 - [ ] **AC-09.2:** Documented workflow includes `concurrency: { group: pr-matrix, cancel-in-progress: false }`.
-- [ ] **AC-09.3:** `npm run build`, `npm test`, typecheck, and lint all exit `0` against the bundled `dist/index.js`.
+- [ ] **AC-09.3:** `bun run typecheck`, `bun run lint`, `bun run build`, and `bun test` all exit `0` against the bundled `dist/index.js`.

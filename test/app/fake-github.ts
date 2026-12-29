@@ -9,6 +9,7 @@ export class FakeGitHubAdapter implements GitHubPort {
   files = new Map<number, { files: DiffFile[]; truncated: boolean }>();
   authorCounts = new Map<string, MergedPrCount>();
   comments = new Map<number, IssueComment[]>();
+  actorLogin = "github-actions[bot]";
 
   calls = {
     authorCountBatches: [] as string[][],
@@ -20,6 +21,10 @@ export class FakeGitHubAdapter implements GitHubPort {
   failUpdateIds = new Set<number>();
   failAuthorLookup = false;
   nextCommentId = 1000;
+
+  async getActorLogin(): Promise<string> {
+    return this.actorLogin;
+  }
 
   async getPrClosingIssues(prNumber: number): Promise<{ body: string; issueNumbers: number[] }> {
     return this.prClosing.get(prNumber) ?? { body: "", issueNumbers: [] };
@@ -73,9 +78,8 @@ export class FakeGitHubAdapter implements GitHubPort {
     list.push({
       id: this.nextCommentId++,
       body,
-      authorLogin: "github-actions[bot]",
+      authorLogin: this.actorLogin,
       authorType: "Bot",
-      viewerCanUpdate: true,
     });
     this.comments.set(issueNumber, list);
   }
