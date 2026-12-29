@@ -2,10 +2,15 @@
 
 Phase: `itp-verify` (`verification-before-completion`)
 Date: 2026-12-29
-Commit verified: `3ffb4b0` (`fix(review): resolve marker hijacking, pagination, and hardening findings`)
+Commit verified: `3d9d2ac` (built on `030b256`, `3ffb4b0`)
 Verdict: **pass**
 
-## Fresh Verification Commands & Results
+## GitHub Actions CI Verification
+
+- Run [`52578607447`](https://github.com/ishansing/pr-matrix/actions/runs/52578607447) (`030b256` — `fix(ci): pin Bun 1.5.0 and rebuild dist/index.js`): **success** in `10s` (`bun install --frozen-lockfile`, `typecheck`, `lint`, `build`, `git diff --exit-code dist/index.js`, `bun test`).
+- Run [`52580781884`](https://github.com/ishansing/pr-matrix/actions/runs/52580781884) (`3d9d2ac` — `chore(ci): bump actions/checkout to v7`): **success** in `9s` with zero deprecation warnings.
+
+## Fresh Local Verification Commands & Results
 
 Command:
 ```bash
