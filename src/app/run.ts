@@ -1,0 +1,208 @@
+import { extractClosingIssueNumbers } from "../core/keywords.ts";
+import { buildMatrix } from "../core/matrix.ts";
+import { formatMarker, renderMatrixComment } from "../core/render.ts";
+import type { MergedPrCount, PullRequestWithData } from "../core/types.ts";
+import type { GitHubPort, IssueComment } from "../github/port.ts";
+import type { ActionConfig, ParsedTrigger } from "./events.ts";
+
+const MAX_AFFECTED_ISSUES_PER_EVENT = 10;
+
+export interface RunSummary {
+  issuesProcessed: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  skippedBelowThreshold: number;
+  warnings: string[];
+}
+
+function isHttpStatus(err: unknown, status: number): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "status" in err &&
+    (err as { status?: unknown }).status === status
+  );
+}
+
+function isCanonicalCandidate(comment: IssueComment, marker: string): boolean {
+  if (!comment.body.includes(marker)) return false;
+  if (comment.viewerCanUpdate === true) return true;
+  return comment.authorType.toLowerCase() === "bot";
+}
+
+function selectCanonicalComment(
+  comments: IssueComment[],
+  marker: string,
+  issueNumber: number,
+  warnings: string[],
+): IssueComment | null {
+  const matching = comments.filter((c) => c.body.includes(marker));
+  const trusted = matching.filter((c) => isCanonicalCandidate(c, marker));
+  if (matching.length > trusted.length) {
+    warnings.push(
+      `Ignoring ${matching.length - trusted.length} non-bot comment(s) containing marker for issue #${issueNumber}`,
+    );
+  }
+  if (trusted.length === 0) return null;
+  trusted.sort((a, b) => a.id - b.id);
+  return trusted[0] ?? null;
+}
+
+async function resolveAffectedIssues(
+  config: ActionConfig,
+  trigger: ParsedTrigger,
+  github: GitHubPort,
+  warnings: string[],
+): Promise<number[]> {
+  if (trigger.kind === "issue") return [trigger.issueNumber];
+
+  const issues = new Set<number>();
+
+  if (trigger.kind === "pull_request") {
+    const closing = await github.getPrClosingIssues(trigger.prNumber);
+    for (const num of closing.issueNumbers) issues.add(num);
+    for (const num of extractClosingIssueNumbers(trigger.body || closing.body, config.repo)) {
+      issues.add(num);
+    }
+    if (trigger.previousBody) {
+      for (const num of extractClosingIssueNumbers(trigger.previousBody, config.repo)) {
+        issues.add(num);
+      }
+    }
+  } else {
+    let prNumbers = [...new Set(trigger.prNumbers)];
+    if (prNumbers.length === 0 && trigger.headSha) {
+      prNumbers = await github.findOpenPrsByCommit(trigger.headSha);
+    }
+    for (const prNumber of prNumbers) {
+      const closing = await github.getPrClosingIssues(prNumber);
+      for (const num of closing.issueNumbers) issues.add(num);
+      for (const num of extractClosingIssueNumbers(closing.body, config.repo)) {
+        issues.add(num);
+      }
+    }
+  }
+
+  const sorted = [...issues].sort((a, b) => a - b);
+  if (sorted.length > MAX_AFFECTED_ISSUES_PER_EVENT) {
+    warnings.push(
+      `Capping affected issues per event at ${MAX_AFFECTED_ISSUES_PER_EVENT} (found ${sorted.length})`,
+    );
+    return sorted.slice(0, MAX_AFFECTED_ISSUES_PER_EVENT);
+  }
+  return sorted;
+}
+
+export async function runPrMatrix(
+  config: ActionConfig,
+  trigger: ParsedTrigger,
+  github: GitHubPort,
+): Promise<RunSummary> {
+  const summary: RunSummary = {
+    issuesProcessed: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    skippedBelowThreshold: 0,
+    warnings: [],
+  };
+
+  const issueNumbers = await resolveAffectedIssues(config, trigger, github, summary.warnings);
+
+  for (const issueNumber of issueNumbers) {
+    summary.issuesProcessed++;
+    const marker = formatMarker(issueNumber);
+    const { issueCreatedAt, prNumbers } = await github.getIssueCompetingPrs(issueNumber);
+    const uniquePrNumbers = [...new Set(prNumbers)].sort((a, b) => a - b);
+    const comments = await github.listIssueComments(issueNumber);
+    const canonical = selectCanonicalComment(comments, marker, issueNumber, summary.warnings);
+
+    if (uniquePrNumbers.length < config.minPrs && canonical === null) {
+      summary.skippedBelowThreshold++;
+      continue;
+    }
+
+    const snapshots = await Promise.all(
+      uniquePrNumbers.map(async (prNumber) => {
+        const [raw, fileResult] = await Promise.all([
+          github.getPullRequestSnapshot(prNumber),
+          github.getPullRequestFiles(prNumber),
+        ]);
+        return { raw, fileResult };
+      }),
+    );
+
+    const uniqueAuthors = [
+      ...new Set(
+        snapshots
+          .map((s) => s.raw.authorLogin)
+          .filter((login) => login.length > 0 && login.toLowerCase() !== "ghost"),
+      ),
+    ];
+
+    let authorCounts = new Map<string, MergedPrCount>();
+    if (uniqueAuthors.length > 0) {
+      try {
+        authorCounts = await github.getAuthorMergedPrCounts(uniqueAuthors);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        summary.warnings.push(
+          `Failed fetching author merged PR counts for issue #${issueNumber}: ${msg}`,
+        );
+      }
+    }
+
+    const prs: PullRequestWithData[] = snapshots.map(({ raw, fileResult }) => {
+      const mergedPrCount: MergedPrCount =
+        raw.authorLogin.toLowerCase() === "ghost"
+          ? { kind: "unavailable" }
+          : (authorCounts.get(raw.authorLogin) ?? { kind: "unavailable" });
+      return {
+        ...raw,
+        files: fileResult.files,
+        filesTruncated: fileResult.truncated,
+        mergedPrCount,
+      };
+    });
+
+    const matrix = buildMatrix({
+      repo: config.repo,
+      issueNumber,
+      issueCreatedAt,
+      prs,
+    });
+    const body = renderMatrixComment(matrix, {
+      minPrs: config.minPrs,
+      maxRows: config.maxRows,
+    });
+
+    if (canonical === null) {
+      await github.createIssueComment(issueNumber, body);
+      summary.created++;
+      continue;
+    }
+
+    if (canonical.body === body) {
+      summary.unchanged++;
+      continue;
+    }
+
+    try {
+      await github.updateIssueComment(canonical.id, body);
+      summary.updated++;
+    } catch (err) {
+      if (isHttpStatus(err, 403)) {
+        summary.warnings.push(
+          `Forbidden updating comment #${canonical.id} on issue #${issueNumber}; creating a new comment instead`,
+        );
+        await github.createIssueComment(issueNumber, body);
+        summary.created++;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return summary;
+}

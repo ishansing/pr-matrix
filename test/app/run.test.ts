@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseActionInputs } from "../../src/app/events.ts";
+import { runPrMatrix } from "../../src/app/run.ts";
+import { formatMarker } from "../../src/core/render.ts";
+import { FakeGitHubAdapter } from "./fake-github.ts";
+
+const config = parseActionInputs({
+  "INPUT_GITHUB-TOKEN": "ghs_test",
+  GITHUB_REPOSITORY: "acme/widgets",
+});
+
+function seedTwoPrs(gh: FakeGitHubAdapter, issueNumber = 42): void {
+  gh.issues.set(issueNumber, {
+    issueCreatedAt: "2026-12-01T00:00:00Z",
+    prNumbers: [10, 11],
+  });
+  gh.prs.set(10, {
+    number: 10,
+    title: "Fix A",
+    url: "https://github.com/acme/widgets/pull/10",
+    authorLogin: "alice",
+    isDraft: false,
+    headSha: "sha10",
+    createdAt: "2026-12-01T01:00:00Z",
+    checks: [{ kind: "check_run", status: "COMPLETED", conclusion: "SUCCESS" }],
+  });
+  gh.prs.set(11, {
+    number: 11,
+    title: "Fix B",
+    url: "https://github.com/acme/widgets/pull/11",
+    authorLogin: "alice",
+    isDraft: false,
+    headSha: "sha11",
+    createdAt: "2026-12-01T02:00:00Z",
+    checks: [{ kind: "check_run", status: "COMPLETED", conclusion: "SUCCESS" }],
+  });
+  gh.files.set(10, {
+    files: [{ filename: "src/a.ts", additions: 2, deletions: 1, patch: "+a" }],
+    truncated: false,
+  });
+  gh.files.set(11, {
+    files: [{ filename: "src/a.ts", additions: 3, deletions: 1, patch: "+a\n+b" }],
+    truncated: false,
+  });
+  gh.authorCounts.set("alice", { kind: "exact", count: 5 });
+}
+
+test("creates comment once, skips identical PATCH, and deduplicates author lookups", async () => {
+  const gh = new FakeGitHubAdapter();
+  seedTwoPrs(gh);
+
+  const first = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
+  assert.equal(first.created, 1);
+  assert.equal(first.updated, 0);
+  assert.deepEqual(gh.calls.authorCountBatches, [["alice"]]);
+
+  const second = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
+  assert.equal(second.created, 0);
+  assert.equal(second.updated, 0);
+  assert.equal(second.unchanged, 1);
+});
+
+test("ignores spoofed non-bot marker comment and falls back to POST on 403", async () => {
+  const gh = new FakeGitHubAdapter();
+  seedTwoPrs(gh);
+  gh.comments.set(42, [
+    {
+      id: 1,
+      body: `${formatMarker(42)}\nspoofed`,
+      authorLogin: "attacker",
+      authorType: "User",
+      viewerCanUpdate: false,
+    },
+  ]);
+
+  const res = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
+  assert.equal(res.created, 1);
+  assert.equal(res.updated, 0);
+  assert.ok(res.warnings.some((w) => /non-bot|spoofed|ignoring/i.test(w)));
+
+  // Now simulate bot-owned comment returning 403 on update
+  const gh2 = new FakeGitHubAdapter();
+  seedTwoPrs(gh2);
+  gh2.comments.set(42, [
+    {
+      id: 2,
+      body: `${formatMarker(42)}\nold`,
+      authorLogin: "github-actions[bot]",
+      authorType: "Bot",
+      viewerCanUpdate: true,
+    },
+  ]);
+  gh2.failUpdateIds.add(2);
+
+  const res2 = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh2);
+  assert.equal(res2.created, 1);
+  assert.equal(res2.updated, 0);
+});
+
+test("updates existing comment in place below threshold and does nothing when none exists", async () => {
+  const gh = new FakeGitHubAdapter();
+  gh.issues.set(42, { issueCreatedAt: "2026-12-01T00:00:00Z", prNumbers: [10] });
+  gh.prs.set(10, {
+    number: 10,
+    title: "Only PR",
+    url: "https://github.com/acme/widgets/pull/10",
+    authorLogin: "ghost",
+    isDraft: false,
+    headSha: "sha10",
+    createdAt: "2026-12-01T01:00:00Z",
+    checks: [],
+  });
+
+  const none = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
+  assert.equal(none.created, 0);
+  assert.equal(none.updated, 0);
+  assert.equal(none.skippedBelowThreshold, 1);
+
+  gh.comments.set(42, [
+    {
+      id: 50,
+      body: `${formatMarker(42)}\nstale matrix`,
+      authorLogin: "github-actions[bot]",
+      authorType: "Bot",
+      viewerCanUpdate: true,
+    },
+  ]);
+  const updated = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
+  assert.equal(updated.updated, 1);
+  assert.match(gh.comments.get(42)?.[0]?.body ?? "", /1 open competing PR/);
+});
+
+test("resolves edited previousBody, workflow_run empty pull_requests fallback, and caps affected issues at 10", async () => {
+  const gh = new FakeGitHubAdapter();
+  seedTwoPrs(gh, 12);
+  gh.commitPrs.set("forksha", [99]);
+  gh.prClosing.set(99, { body: "Fixes #12", issueNumbers: [] });
+
+  const wf = await runPrMatrix(
+    config,
+    { kind: "workflow_run", headSha: "forksha", prNumbers: [] },
+    gh,
+  );
+  assert.deepEqual(gh.calls.findOpenPrsByCommit, ["forksha"]);
+  assert.equal(wf.created, 1);
+
+  // edited body removing Fixes #12 while adding 15 issues caps at 10 with warning
+  const manyFixes = Array.from({ length: 15 }, (_, i) => `Fixes #${i + 1}`).join(" ");
+  gh.prClosing.set(55, { body: manyFixes, issueNumbers: [] });
+  const capped = await runPrMatrix(
+    config,
+    { kind: "pull_request", prNumber: 55, body: manyFixes, previousBody: "Fixes #99" },
+    gh,
+  );
+  assert.equal(capped.issuesProcessed, 10);
+  assert.ok(capped.warnings.some((w) => /cap/i.test(w)));
+});
+
+test("skips ghost author lookup and degrades search errors to unavailable", async () => {
+  const gh = new FakeGitHubAdapter();
+  seedTwoPrs(gh, 77);
+  const pr10 = gh.prs.get(10);
+  if (pr10) pr10.authorLogin = "ghost";
+  gh.failAuthorLookup = true;
+
+  const res = await runPrMatrix(config, { kind: "issue", issueNumber: 77 }, gh);
+  assert.equal(res.created, 1);
+  assert.ok(res.warnings.some((w) => /author merged PR count/i.test(w)));
+  const body = gh.comments.get(77)?.[0]?.body ?? "";
+  assert.ok(body.includes("n/a"));
+});
