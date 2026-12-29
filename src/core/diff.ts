@@ -65,15 +65,27 @@ interface PreparedPr {
   usePathFallback: boolean;
 }
 
-function jaccard(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 && b.size === 0) return 0;
+const DUPLICATE_CLUSTER_THRESHOLD = 0.8;
+
+function setIntersectionSize(a: Set<string>, b: Set<string>): number {
   const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
   let intersection = 0;
   for (const item of smaller) {
     if (larger.has(item)) intersection++;
   }
+  return intersection;
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 && b.size === 0) return 0;
+  const intersection = setIntersectionSize(a, b);
   const union = a.size + b.size - intersection;
   return union === 0 ? 0 : intersection / union;
+}
+
+function containmentScore(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0) return 0;
+  return setIntersectionSize(a, b) / a.size;
 }
 
 function preparePr(pr: { number: number; files: DiffFile[] }): PreparedPr {
@@ -135,21 +147,83 @@ export function computePairwiseSimilarity(
       const other = prepared[j];
       if (!other) continue;
       const partial = current.usePathFallback || other.usePathFallback;
-      const similarity = partial
-        ? jaccard(current.filePaths, other.filePaths)
-        : jaccard(current.lineTokens, other.lineTokens);
+      const aSet = partial ? current.filePaths : current.lineTokens;
+      const bSet = partial ? other.filePaths : other.lineTokens;
+      const similarity = jaccard(aSet, bSet);
+      const containment = containmentScore(aSet, bSet);
 
       if (
         best === null ||
         similarity > best.similarity ||
         (similarity === best.similarity && other.number < best.prNumber)
       ) {
-        best = { prNumber: other.number, similarity, partial };
+        best = { prNumber: other.number, similarity, containment, partial };
       }
     }
 
     result.set(current.number, best);
   }
 
+  return result;
+}
+
+export function assignDuplicateClusters(
+  prs: Array<{ number: number; files: DiffFile[] }>,
+  threshold = DUPLICATE_CLUSTER_THRESHOLD,
+): Map<number, string | null> {
+  const prepared = prs.map(preparePr);
+  const adj = new Map<number, number[]>();
+  for (const pr of prepared) {
+    adj.set(pr.number, []);
+  }
+
+  for (let i = 0; i < prepared.length; i++) {
+    const a = prepared[i];
+    if (!a || a.usePathFallback) continue;
+    for (let j = i + 1; j < prepared.length; j++) {
+      const b = prepared[j];
+      if (!b || b.usePathFallback) continue;
+      if (jaccard(a.lineTokens, b.lineTokens) >= threshold) {
+        adj.get(a.number)?.push(b.number);
+        adj.get(b.number)?.push(a.number);
+      }
+    }
+  }
+
+  const visited = new Set<number>();
+  const components: number[][] = [];
+  for (const pr of prepared) {
+    if (visited.has(pr.number)) continue;
+    const queue = [pr.number];
+    const component: number[] = [];
+    visited.add(pr.number);
+    while (queue.length > 0) {
+      const curr = queue.shift();
+      if (curr === undefined) continue;
+      component.push(curr);
+      for (const next of adj.get(curr) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    if (component.length >= 2) {
+      component.sort((x, y) => x - y);
+      components.push(component);
+    }
+  }
+
+  components.sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0));
+  const result = new Map<number, string | null>();
+  for (const pr of prepared) {
+    result.set(pr.number, null);
+  }
+  components.forEach((component, idx) => {
+    const label = `C${idx + 1}`;
+    for (const num of component) {
+      result.set(num, label);
+    }
+  });
   return result;
 }

@@ -1,4 +1,9 @@
-import { computePairwiseSimilarity, isIgnoredFile, isTestFile } from "./diff.ts";
+import {
+  assignDuplicateClusters,
+  computePairwiseSimilarity,
+  isIgnoredFile,
+  isTestFile,
+} from "./diff.ts";
 import type {
   CheckItem,
   CiStatus,
@@ -88,9 +93,9 @@ function compareRows(a: MatrixRow, b: MatrixRow): number {
 }
 
 export function buildMatrix(input: MatrixInput): MatrixResult {
-  const similarityByPr = computePairwiseSimilarity(
-    input.prs.map((pr) => ({ number: pr.number, files: pr.files })),
-  );
+  const similarityInput = input.prs.map((pr) => ({ number: pr.number, files: pr.files }));
+  const similarityByPr = computePairwiseSimilarity(similarityInput);
+  const clusterByPr = assignDuplicateClusters(similarityInput);
 
   const rows: MatrixRow[] = input.prs.map((pr) => {
     let additions = 0;
@@ -130,6 +135,7 @@ export function buildMatrix(input: MatrixInput): MatrixResult {
       ciStatus: rollupCiStatus(pr.checks),
       mergedPrCount: pr.mergedPrCount,
       nearestPeer: similarityByPr.get(pr.number) ?? null,
+      clusterId: clusterByPr.get(pr.number) ?? null,
     };
   });
 

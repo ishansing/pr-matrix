@@ -42,6 +42,7 @@ export interface PullRequestWithData extends PullRequestRaw {
 export interface NearestPeer {
   prNumber: number;
   similarity: number;
+  containment: number;
   partial: boolean;
 }
 
@@ -63,6 +64,7 @@ export interface MatrixRow {
   ciStatus: CiStatus;
   mergedPrCount: MergedPrCount;
   nearestPeer: NearestPeer | null;
+  clusterId: string | null;
 }
 
 export interface CompareLink {

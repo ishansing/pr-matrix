@@ -179,3 +179,42 @@ test("renderMatrixComment renders concise below-threshold summary with no stale 
   assert.match(body, /1 open competing PR/);
   assert.doesNotMatch(body, /\| PR \| Status \|/);
 });
+
+test("renderMatrixComment displays cluster badges and subset containment footnotes only when triggered", () => {
+  const matrix = buildMatrix({
+    repo,
+    issueNumber: 11,
+    issueCreatedAt: "2026-12-01T00:00:00Z",
+    prs: [
+      makePr({
+        number: 1,
+        files: [{ filename: "src/x.ts", additions: 1, deletions: 0, patch: "+same" }],
+      }),
+      makePr({
+        number: 2,
+        files: [{ filename: "src/x.ts", additions: 1, deletions: 0, patch: "+same" }],
+      }),
+      makePr({
+        number: 3,
+        files: [{ filename: "src/y.ts", additions: 1, deletions: 0, patch: "+part" }],
+      }),
+      makePr({
+        number: 4,
+        files: [
+          {
+            filename: "src/y.ts",
+            additions: 5,
+            deletions: 0,
+            patch: "+part\n+more1\n+more2\n+more3\n+more4",
+          },
+        ],
+      }),
+    ],
+  });
+
+  const body = renderMatrixComment(matrix, { minPrs: 2, maxRows: 30 });
+  assert.ok(body.includes("[C1]"));
+  assert.ok(body.includes("100% in"));
+  assert.match(body, /Near-duplicate cluster/);
+  assert.match(body, /contained within the matched PR/);
+});

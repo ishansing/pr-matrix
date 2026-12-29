@@ -40,11 +40,20 @@ function formatDiffCell(row: MatrixRow): string {
   return parts.join(", ");
 }
 
+function shouldShowContainment(row: MatrixRow): boolean {
+  const peer = row.nearestPeer;
+  return peer !== null && peer.containment >= 0.8 && peer.containment - peer.similarity >= 0.25;
+}
+
 function formatPeerCell(row: MatrixRow): string {
   if (!row.nearestPeer) return "—";
   const pct = Math.round(row.nearestPeer.similarity * 100);
-  if (row.nearestPeer.partial) return `~#${row.nearestPeer.prNumber} (${pct}%)*`;
-  return `#${row.nearestPeer.prNumber} (${pct}%)`;
+  const score = shouldShowContainment(row)
+    ? `${pct}%, ${Math.round(row.nearestPeer.containment * 100)}% in`
+    : `${pct}%`;
+  const cluster = row.clusterId ? ` [${row.clusterId}]` : "";
+  if (row.nearestPeer.partial) return `~#${row.nearestPeer.prNumber} (${score})*${cluster}`;
+  return `#${row.nearestPeer.prNumber} (${score})${cluster}`;
 }
 
 function renderRow(row: MatrixRow, titleMax: number): string {
@@ -81,6 +90,12 @@ function buildBody(matrix: MatrixResult, visibleRows: MatrixRow[], titleMax: num
   const footnotes: string[] = [];
   if (visibleRows.some((r) => r.nearestPeer?.partial)) {
     footnotes.push("`*` Missing/truncated patch data; similarity uses file-path fallback.");
+  }
+  if (visibleRows.some(shouldShowContainment)) {
+    footnotes.push("`% in` Share of this PR's diff lines contained within the matched PR.");
+  }
+  if (visibleRows.some((r) => r.clusterId !== null)) {
+    footnotes.push("`CN` Near-duplicate cluster (≥80% exact diff similarity).");
   }
   if (visibleRows.some((r) => r.filesTruncated)) {
     footnotes.push("`†` GitHub caps `/files` at 3,000 files; diff metrics are truncated.");

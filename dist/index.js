@@ -8502,17 +8502,27 @@ function isTestFile(rawPath) {
   }
   return /\.test\.[^./]+$/.test(base) || /\.spec\.[^./]+$/.test(base) || /_test\.go$/.test(base) || /^test_.*\.py$/.test(base) || /_test\.py$/.test(base) || /test\.java$/.test(base) || /_spec\.rb$/.test(base);
 }
-function jaccard(a, b) {
-  if (a.size === 0 && b.size === 0)
-    return 0;
+var DUPLICATE_CLUSTER_THRESHOLD = 0.8;
+function setIntersectionSize(a, b) {
   const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
   let intersection = 0;
   for (const item of smaller) {
     if (larger.has(item))
       intersection++;
   }
+  return intersection;
+}
+function jaccard(a, b) {
+  if (a.size === 0 && b.size === 0)
+    return 0;
+  const intersection = setIntersectionSize(a, b);
   const union = a.size + b.size - intersection;
   return union === 0 ? 0 : intersection / union;
+}
+function containmentScore(a, b) {
+  if (a.size === 0)
+    return 0;
+  return setIntersectionSize(a, b) / a.size;
 }
 function preparePr(pr) {
   const lineTokens = new Set;
@@ -8563,13 +8573,74 @@ function computePairwiseSimilarity(prs) {
       if (!other)
         continue;
       const partial = current.usePathFallback || other.usePathFallback;
-      const similarity = partial ? jaccard(current.filePaths, other.filePaths) : jaccard(current.lineTokens, other.lineTokens);
+      const aSet = partial ? current.filePaths : current.lineTokens;
+      const bSet = partial ? other.filePaths : other.lineTokens;
+      const similarity = jaccard(aSet, bSet);
+      const containment = containmentScore(aSet, bSet);
       if (best === null || similarity > best.similarity || similarity === best.similarity && other.number < best.prNumber) {
-        best = { prNumber: other.number, similarity, partial };
+        best = { prNumber: other.number, similarity, containment, partial };
       }
     }
     result.set(current.number, best);
   }
+  return result;
+}
+function assignDuplicateClusters(prs, threshold = DUPLICATE_CLUSTER_THRESHOLD) {
+  const prepared = prs.map(preparePr);
+  const adj = new Map;
+  for (const pr of prepared) {
+    adj.set(pr.number, []);
+  }
+  for (let i = 0;i < prepared.length; i++) {
+    const a = prepared[i];
+    if (!a || a.usePathFallback)
+      continue;
+    for (let j = i + 1;j < prepared.length; j++) {
+      const b = prepared[j];
+      if (!b || b.usePathFallback)
+        continue;
+      if (jaccard(a.lineTokens, b.lineTokens) >= threshold) {
+        adj.get(a.number)?.push(b.number);
+        adj.get(b.number)?.push(a.number);
+      }
+    }
+  }
+  const visited = new Set;
+  const components = [];
+  for (const pr of prepared) {
+    if (visited.has(pr.number))
+      continue;
+    const queue = [pr.number];
+    const component = [];
+    visited.add(pr.number);
+    while (queue.length > 0) {
+      const curr = queue.shift();
+      if (curr === undefined)
+        continue;
+      component.push(curr);
+      for (const next of adj.get(curr) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    if (component.length >= 2) {
+      component.sort((x, y) => x - y);
+      components.push(component);
+    }
+  }
+  components.sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0));
+  const result = new Map;
+  for (const pr of prepared) {
+    result.set(pr.number, null);
+  }
+  components.forEach((component, idx) => {
+    const label = `C${idx + 1}`;
+    for (const num of component) {
+      result.set(num, label);
+    }
+  });
   return result;
 }
 
@@ -8659,7 +8730,9 @@ function compareRows(a, b) {
   return a.number - b.number;
 }
 function buildMatrix(input) {
-  const similarityByPr = computePairwiseSimilarity(input.prs.map((pr) => ({ number: pr.number, files: pr.files })));
+  const similarityInput = input.prs.map((pr) => ({ number: pr.number, files: pr.files }));
+  const similarityByPr = computePairwiseSimilarity(similarityInput);
+  const clusterByPr = assignDuplicateClusters(similarityInput);
   const rows = input.prs.map((pr) => {
     let additions = 0;
     let deletions = 0;
@@ -8695,7 +8768,8 @@ function buildMatrix(input) {
       touchesTests,
       ciStatus: rollupCiStatus(pr.checks),
       mergedPrCount: pr.mergedPrCount,
-      nearestPeer: similarityByPr.get(pr.number) ?? null
+      nearestPeer: similarityByPr.get(pr.number) ?? null,
+      clusterId: clusterByPr.get(pr.number) ?? null
     };
   });
   rows.sort(compareRows);
@@ -8751,13 +8825,19 @@ function formatDiffCell(row) {
     parts.push("truncated†");
   return parts.join(", ");
 }
+function shouldShowContainment(row) {
+  const peer = row.nearestPeer;
+  return peer !== null && peer.containment >= 0.8 && peer.containment - peer.similarity >= 0.25;
+}
 function formatPeerCell(row) {
   if (!row.nearestPeer)
     return "—";
   const pct = Math.round(row.nearestPeer.similarity * 100);
+  const score = shouldShowContainment(row) ? `${pct}%, ${Math.round(row.nearestPeer.containment * 100)}% in` : `${pct}%`;
+  const cluster = row.clusterId ? ` [${row.clusterId}]` : "";
   if (row.nearestPeer.partial)
-    return `~#${row.nearestPeer.prNumber} (${pct}%)*`;
-  return `#${row.nearestPeer.prNumber} (${pct}%)`;
+    return `~#${row.nearestPeer.prNumber} (${score})*${cluster}`;
+  return `#${row.nearestPeer.prNumber} (${score})${cluster}`;
 }
 function renderRow(row, titleMax) {
   const title = sanitizeMarkdownCell(row.title, titleMax);
@@ -8790,6 +8870,12 @@ function buildBody(matrix, visibleRows, titleMax) {
   const footnotes = [];
   if (visibleRows.some((r) => r.nearestPeer?.partial)) {
     footnotes.push("`*` Missing/truncated patch data; similarity uses file-path fallback.");
+  }
+  if (visibleRows.some(shouldShowContainment)) {
+    footnotes.push("`% in` Share of this PR's diff lines contained within the matched PR.");
+  }
+  if (visibleRows.some((r) => r.clusterId !== null)) {
+    footnotes.push("`CN` Near-duplicate cluster (≥80% exact diff similarity).");
   }
   if (visibleRows.some((r) => r.filesTruncated)) {
     footnotes.push("`†` GitHub caps `/files` at 3,000 files; diff metrics are truncated.");
