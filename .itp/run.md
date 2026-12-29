@@ -26,7 +26,7 @@ run:
     review: docs/work/review.md
     verification: docs/work/verification.md
   loaded_skills: [itp-research, research, itp-align, grilling, itp-spec, writing-for-agents, itp-architecture, codebase-design, security-threat-model, itp-slice, itp-implement, tdd, itp-review, code-review, differential-review, itp-verify, verification-before-completion]
-  open_questions: [UNK-11, UNK-12]
+  open_questions: []
   metrics:
     phases_completed: 8
     skills_loaded: 17

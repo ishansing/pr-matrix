@@ -20,6 +20,8 @@ Pure deterministic logic — no LLM required, read/comment only (never auto-clos
 ## Safe Workflow Setup (GitHub Actions)
 
 > **Security note:** Never check out or execute untrusted PR head code inside `pull_request_target` or `workflow_run` jobs, and never interpolate untrusted event fields (`${{ github.event.pull_request.title }}`, branch names, bodies) into `run:` shell commands.
+>
+> **Note on `pull_request_target`:** GitHub restricts `pull_request_target` on public repositories by default (`startup_failure` with 0 jobs until enabled under **Settings → Actions → General → Fork pull request workflows**). `workflow_run`, `issue_comment`, and `workflow_dispatch` work without changing that setting; add `pull_request_target` below if you enable it and want instant updates on PR open/edit/close before CI completes.
 
 ```yaml
 name: pr-matrix

@@ -45,8 +45,19 @@ Observed results (exit code `0`):
 - **Review verdict:** [review.md](review.md) `approved-after-fixes` — all blocking findings (`B1`–`B3`) and non-blocking hardening items (`N1`–`N7`) resolved in `3ffb4b0` and covered by passing tests.
 - **Documentation impact:** `README.md` updated and consistent with verified behavior (Bun dev/CI toolchain, `node24` Action target, corrected GitHub API notes, safe minimal-permission workflow YAML with `workflows: [...]` and SHA-pin note).
 
-## Residual Open Items (Non-Blocking for Offline MVP)
+## Live Dogfood Verification (`v0.1.1`)
 
-- **`UNK-11`:** Live verification of GraphQL `statusCheckRollup` permission behavior (`checks: read` + `statuses: read`) requires running the Action against a real GitHub repository with a real `GITHUB_TOKEN`.
-- **`UNK-12`:** Local Node smoke test ran on Node `v26.13.1` (GitHub Actions uses `node24`; bundle compiled with `bun build --target=node`).
+Tested on `ishansing/pr-matrix` issue `#1` with two competing PRs (`#2`, `#3`, both referencing `Fixes #1`, 1 shared line out of 3 unique lines):
+
+- **`workflow_run` run [`52586768789`](https://github.com/ishansing/pr-matrix/actions/runs/52586768789):** **success** in `6s` (`pr-matrix: issues=1 created=1 updated=0 unchanged=0 skipped=0`).
+  - Rendered both PRs with `+3/-0 (1 file)`, `CI: passing`, `Nearest Match: #3 (33%)` / `#2 (33%)`, and direct three-dot commit-SHA compare link (`ab49361...91d0e8a`).
+  - Verified **`UNK-11` resolved**: GraphQL `statusCheckRollup` succeeded under default `GITHUB_TOKEN` with `checks: read`, `statuses: read`, `pull-requests: read`, `issues: write`.
+  - Verified **`UNK-12` resolved**: bundled `dist/index.js` ran cleanly on GitHub Actions' `node24` runtime (`ubuntu-26.04`).
+- **Close & `workflow_dispatch` run [`52587090124`](https://github.com/ishansing/pr-matrix/actions/runs/52587090124):** **success** in `6s`. Updated the **same single comment** in place (comment count stayed `1`) to `No open competing PRs are currently linked to this issue.`
+- **Platform finding (`pull_request_target`):** Runs `52586711297` and `52586721410` returned `startup_failure` (0 jobs) because GitHub restricts `pull_request_target` on public repos by default unless enabled in **Settings → Actions → General → Fork pull request workflows**. Removed `pull_request_target` from this repo's dogfood workflow and documented the opt-in requirement in `README.md`.
+- **Cleanup:** Closed issue `#1`, PRs `#2`/`#3`, and deleted temporary branches `dogfood/pr-a`, `dogfood/pr-b`.
+
+## Residual Open Items
+
+- **`ASM-01`:** Omitted/truncated `patch` payload shape on real binary/huge files not exercised in the 3-line dogfood test (covered by fallback unit tests).
 - **Historical slice notes:** `docs/work/ISSUE-001.md`–`ISSUE-004.md` retain original `npm`/`esbuild` wording as historical planning records; `decisions.md`, `spec.md`, `acceptance-criteria.md`, `architecture.md`, `ADR-0001`, and `README.md` reflect the Bun amendment.
