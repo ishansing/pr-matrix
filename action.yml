@@ -1,0 +1,31 @@
+name: pr-matrix
+description: Competing PR triage matrix comment for GitHub issues
+branding:
+  icon: git-pull-request
+  color: blue
+
+inputs:
+  github-token:
+    description: GitHub token with issues:write, pull-requests:read, checks:read, statuses:read
+    required: false
+    default: ${{ github.token }}
+  min-prs:
+    description: Minimum open competing PRs required before creating a new summary comment
+    required: false
+    default: "2"
+  max-rows:
+    description: Maximum PR rows rendered in the summary table
+    required: false
+    default: "30"
+  command:
+    description: Standalone issue comment command that triggers a manual refresh
+    required: false
+    default: /pr-matrix
+  issue-number:
+    description: Optional issue number override (for workflow_dispatch or manual runs)
+    required: false
+    default: ""
+
+runs:
+  using: node24
+  main: dist/index.js
