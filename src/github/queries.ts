@@ -80,6 +80,7 @@ export const PR_SNAPSHOT_QUERY = `
         title
         url
         isDraft
+        mergeable
         headRefOid
         createdAt
         author {

@@ -82,6 +82,9 @@ export function formatElapsed(issueCreatedAt: string, prCreatedAt: string): stri
 
 function compareRows(a: MatrixRow, b: MatrixRow): number {
   if (a.isDraft !== b.isDraft) return a.isDraft ? 1 : -1;
+  const aConflict = a.mergeable === "conflicting";
+  const bConflict = b.mergeable === "conflicting";
+  if (aConflict !== bConflict) return aConflict ? 1 : -1;
   const ciDiff = CI_RANK[a.ciStatus] - CI_RANK[b.ciStatus];
   if (ciDiff !== 0) return ciDiff;
   if (a.touchesTests !== b.touchesTests) return a.touchesTests ? -1 : 1;
@@ -123,6 +126,7 @@ export function buildMatrix(input: MatrixInput): MatrixResult {
       url: pr.url,
       authorLogin: pr.authorLogin,
       isDraft: pr.isDraft,
+      mergeable: pr.mergeable ?? "unknown",
       headSha: pr.headSha,
       createdAt: pr.createdAt,
       elapsedLabel: formatElapsed(input.issueCreatedAt, pr.createdAt),

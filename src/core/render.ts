@@ -60,7 +60,8 @@ function renderRow(row: MatrixRow, titleMax: number): string {
   const title = sanitizeMarkdownCell(row.title, titleMax);
   const prLink = `[#${row.number}](${row.url}) ${title}`;
   const author = sanitizeMarkdownCell(row.authorLogin, 40);
-  const status = row.isDraft ? "draft" : "ready";
+  const baseStatus = row.isDraft ? "draft" : "ready";
+  const status = row.mergeable === "conflicting" ? `${baseStatus} (conflict)` : baseStatus;
   const merged = formatMergedCount(row.mergedPrCount);
   const tests = row.touchesTests ? "yes" : "no";
   const peer = formatPeerCell(row);

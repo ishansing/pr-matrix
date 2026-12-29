@@ -218,3 +218,24 @@ test("renderMatrixComment displays cluster badges and subset containment footnot
   assert.match(body, /Near-duplicate cluster/);
   assert.match(body, /contained within the matched PR/);
 });
+
+test("buildMatrix ranks conflicting ready PRs after mergeable/unknown and renders conflict tag", () => {
+  const matrix = buildMatrix({
+    repo,
+    issueNumber: 12,
+    issueCreatedAt: "2026-12-01T00:00:00Z",
+    prs: [
+      makePr({ number: 1, mergeable: "conflicting" }),
+      makePr({ number: 2, mergeable: "unknown" }),
+      makePr({ number: 3, mergeable: "mergeable" }),
+    ],
+  });
+
+  // #2 (unknown) and #3 (mergeable) tie neutrally -> ordered by PR number (#2, #3); #1 (conflicting) last.
+  assert.deepEqual(
+    matrix.rows.map((r) => r.number),
+    [2, 3, 1],
+  );
+  const body = renderMatrixComment(matrix, { minPrs: 2, maxRows: 30 });
+  assert.match(body, /ready \(conflict\)/);
+});

@@ -8716,6 +8716,10 @@ function formatElapsed(issueCreatedAt, prCreatedAt) {
 function compareRows(a, b) {
   if (a.isDraft !== b.isDraft)
     return a.isDraft ? 1 : -1;
+  const aConflict = a.mergeable === "conflicting";
+  const bConflict = b.mergeable === "conflicting";
+  if (aConflict !== bConflict)
+    return aConflict ? 1 : -1;
   const ciDiff = CI_RANK[a.ciStatus] - CI_RANK[b.ciStatus];
   if (ciDiff !== 0)
     return ciDiff;
@@ -8757,6 +8761,7 @@ function buildMatrix(input) {
       url: pr.url,
       authorLogin: pr.authorLogin,
       isDraft: pr.isDraft,
+      mergeable: pr.mergeable ?? "unknown",
       headSha: pr.headSha,
       createdAt: pr.createdAt,
       elapsedLabel: formatElapsed(input.issueCreatedAt, pr.createdAt),
@@ -8843,7 +8848,8 @@ function renderRow(row, titleMax) {
   const title = sanitizeMarkdownCell(row.title, titleMax);
   const prLink = `[#${row.number}](${row.url}) ${title}`;
   const author = sanitizeMarkdownCell(row.authorLogin, 40);
-  const status = row.isDraft ? "draft" : "ready";
+  const baseStatus = row.isDraft ? "draft" : "ready";
+  const status = row.mergeable === "conflicting" ? `${baseStatus} (conflict)` : baseStatus;
   const merged = formatMergedCount(row.mergedPrCount);
   const tests = row.touchesTests ? "yes" : "no";
   const peer = formatPeerCell(row);
@@ -9159,6 +9165,7 @@ var PR_SNAPSHOT_QUERY = `
         title
         url
         isDraft
+        mergeable
         headRefOid
         createdAt
         author {
@@ -9214,6 +9221,13 @@ function parseRetryAfterMs(err, maxDelayMs) {
   if (!Number.isFinite(seconds) || seconds < 0)
     return Math.min(1000, maxDelayMs);
   return Math.min(seconds * 1000, maxDelayMs);
+}
+function mapMergeableState(raw) {
+  if (raw === "MERGEABLE")
+    return "mergeable";
+  if (raw === "CONFLICTING")
+    return "conflicting";
+  return "unknown";
 }
 function sleep(ms) {
   if (ms <= 0)
@@ -9384,6 +9398,7 @@ class OctokitAdapter {
           url: pr.url,
           authorLogin: pr.author?.login ?? "ghost",
           isDraft: pr.isDraft,
+          mergeable: mapMergeableState(pr.mergeable),
           headSha: pr.headRefOid,
           createdAt: pr.createdAt
         };

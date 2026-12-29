@@ -4,6 +4,7 @@ export interface RepoRef {
 }
 
 export type CiStatus = "passing" | "failing" | "pending" | "none";
+export type MergeableState = "mergeable" | "conflicting" | "unknown";
 
 export interface CheckItem {
   kind: "check_run" | "status_context";
@@ -28,6 +29,7 @@ export interface PullRequestRaw {
   url: string;
   authorLogin: string;
   isDraft: boolean;
+  mergeable?: MergeableState;
   headSha: string;
   createdAt: string;
   checks: CheckItem[];
@@ -52,6 +54,7 @@ export interface MatrixRow {
   url: string;
   authorLogin: string;
   isDraft: boolean;
+  mergeable: MergeableState;
   headSha: string;
   createdAt: string;
   elapsedLabel: string;

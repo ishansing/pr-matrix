@@ -123,6 +123,7 @@ test("getPullRequestSnapshot paginates statusCheckRollup contexts across pages",
             title: "Fix bug",
             url: "https://github.com/acme/widgets/pull/10",
             isDraft: false,
+            mergeable: "CONFLICTING",
             headRefOid: "deadbeef",
             createdAt: "2026-12-01T01:00:00Z",
             author: { login: "alice" },
@@ -162,6 +163,7 @@ test("getPullRequestSnapshot paginates statusCheckRollup contexts across pages",
   const snap = await adapter.getPullRequestSnapshot(10);
   assert.equal(snap.authorLogin, "alice");
   assert.equal(snap.headSha, "deadbeef");
+  assert.equal(snap.mergeable, "conflicting");
   assert.deepEqual(cursors, ["first", "chk2"]);
   assert.deepEqual(snap.checks, [
     { kind: "check_run", status: "COMPLETED", conclusion: "SUCCESS" },

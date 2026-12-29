@@ -1,5 +1,12 @@
 import { extractClosingIssueNumbers } from "../core/keywords.ts";
-import type { CheckItem, DiffFile, MergedPrCount, PullRequestRaw, RepoRef } from "../core/types.ts";
+import type {
+  CheckItem,
+  DiffFile,
+  MergeableState,
+  MergedPrCount,
+  PullRequestRaw,
+  RepoRef,
+} from "../core/types.ts";
 import type { GitHubPort, IssueComment } from "./port.ts";
 import {
   ISSUE_CLOSING_PRS_QUERY,
@@ -44,6 +51,12 @@ function parseRetryAfterMs(err: unknown, maxDelayMs: number): number | null {
   const seconds = typeof raw === "string" || typeof raw === "number" ? Number(raw) : 1;
   if (!Number.isFinite(seconds) || seconds < 0) return Math.min(1000, maxDelayMs);
   return Math.min(seconds * 1000, maxDelayMs);
+}
+
+function mapMergeableState(raw: unknown): MergeableState {
+  if (raw === "MERGEABLE") return "mergeable";
+  if (raw === "CONFLICTING") return "conflicting";
+  return "unknown";
 }
 
 function sleep(ms: number): Promise<void> {
@@ -266,6 +279,7 @@ export class OctokitAdapter implements GitHubPort {
             title: string;
             url: string;
             isDraft: boolean;
+            mergeable?: string | null;
             headRefOid: string;
             createdAt: string;
             author?: { login?: string } | null;
@@ -302,6 +316,7 @@ export class OctokitAdapter implements GitHubPort {
           url: pr.url,
           authorLogin: pr.author?.login ?? "ghost",
           isDraft: pr.isDraft,
+          mergeable: mapMergeableState(pr.mergeable),
           headSha: pr.headRefOid,
           createdAt: pr.createdAt,
         };
