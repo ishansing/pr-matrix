@@ -37,6 +37,7 @@ var require_light = __commonJS(function(exports, module) {
   (function(global2, factory) {
     typeof exports === "object" && typeof module !== "undefined" ? module.exports = factory() : typeof define === "function" && define.amd ? define(factory) : global2.Bottleneck = factory();
   })(exports, function() {
+    "use strict";
     var commonjsGlobal = typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : {};
     function getCjsExportFromNamespace(n) {
       return n && n["default"] || n;
