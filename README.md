@@ -2,35 +2,92 @@
 
 Competing PR triage matrix for GitHub issues flooded by multiple (often AI-generated) pull requests.
 
-## Problem
+## What It Does
 
-When a popular issue opens, maintainers can receive 5-20 competing PRs referencing it within hours. GitHub only supports manual pairwise branch comparison (`compare/branch-A...branch-B`), making it slow to spot which PR is minimal, tested, and original versus duplicated or low-effort.
+When an issue accumulates competing open pull requests, `pr-matrix` posts and maintains a single auto-updated summary comment (identified by `<!-- pr-matrix:issue-{N} -->`) with:
 
-## MVP Scope
+- PR link, sanitized title, and status (`ready` / `draft`)
+- Author login (verbatim, including GitHub `[bot]` suffixes) and prior merged PR count (`n/a` for `ghost`, `≥N` when capped/incomplete)
+- Effective diff size (`+additions/-deletions`, file count, excluding built-in lockfiles/generated files; flags GitHub's 3,000-file cap)
+- Whether test files were touched (built-in patterns across JS/TS, Go, Python, Java, Ruby)
+- CI check status (`passing` / `pending` / `none` / `failing`) via GraphQL `statusCheckRollup`
+- Nearest competing PR by exact path-prefixed line-token Jaccard similarity (file-path fallback flagged when patches are omitted)
+- Elapsed time from issue creation to PR creation
+- Direct three-dot commit-SHA compare links between up to the top 3 ready candidates
 
-- Detect open PRs linked to the same issue (`Fixes #N`, `Closes #N`, `Resolves #N`, and timeline cross-references).
-- Maintain a single auto-updated summary comment on the issue (identified by a hidden HTML marker) with a comparison table:
-  - PR link and status (draft/ready)
-  - Diff size (files changed, lines added/deleted)
-  - Whether test files were touched
-  - CI check status
-  - Pairwise diff similarity against the other competing PRs
-  - Time from issue creation to PR creation
-  - Author's prior merged PR count in the repository
-  - Direct GitHub compare links between top candidates
-- Pure deterministic logic (no LLM required).
-- Read/comment only — never auto-closes PRs or labels human authors as bots.
+Pure deterministic logic — no LLM required, read/comment only (never auto-closes PRs or heuristically labels human authors as bots).
 
-## Planned GitHub API & Events
+## Safe Workflow Setup (GitHub Actions)
 
-- Events: `pull_request` (`opened`, `synchronize`, `reopened`, `closed`), `check_suite` (`completed`), optional `issue_comment` trigger.
-- REST/GraphQL endpoints:
-  - List/fetch PRs and files (`GET /repos/{owner}/{repo}/pulls/{pull_number}`, `/files`)
-  - Check runs/status (`GET /repos/{owner}/{repo}/commits/{ref}/check-runs`)
-  - Author repo history (`GET /search/issues?q=repo:{owner}/{repo}+type:pr+is:merged+author:{login}`)
-  - Create/update summary comment (`POST/PATCH /repos/{owner}/{repo}/issues/.../comments`)
-  - Issue timeline / closing-issue links via GraphQL `closingIssuesReferences`
+> **Security note:** Never check out or execute untrusted PR head code inside `pull_request_target` or `workflow_run` jobs, and never interpolate untrusted event fields (`${{ github.event.pull_request.title }}`, branch names, bodies) into `run:` shell commands.
 
-## Status
+```yaml
+name: pr-matrix
 
-Initialized — stack and implementation TBD.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, closed, ready_for_review, converted_to_draft, edited]
+  workflow_run:
+    types: [completed]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue-number:
+        description: Issue number to refresh
+        required: true
+
+concurrency:
+  group: pr-matrix
+  cancel-in-progress: false
+
+permissions:
+  issues: write
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: <owner>/pr-matrix@main
+        with:
+          github-token: ${{ github.token }}
+          issue-number: ${{ inputs.issue-number }}
+```
+
+## Action Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `github-token` | `${{ github.token }}` | Token with `issues: write`, `pull-requests: read`, `checks: read`, `statuses: read` |
+| `min-prs` | `2` | Minimum open competing PRs before creating a new summary comment |
+| `max-rows` | `30` | Maximum PR rows rendered (hard-trimmed to keep total length `<= 60,000` chars) |
+| `command` | `/pr-matrix` | Standalone issue-comment command restricted to `OWNER`/`MEMBER`/`COLLABORATOR` |
+| `issue-number` | `""` | Optional manual override (e.g. `workflow_dispatch`) |
+
+## GitHub API Notes
+
+- **Linkage:** Unions GraphQL `Issue.closedByPullRequestsReferences` (`includeClosedPrs: false`, `excludeUserLinked: false`) with open same-repo PRs from `Issue.timelineItems` (`CROSS_REFERENCED_EVENT`) whose body contains a strict closing keyword (`Fixes`/`Closes`/`Resolves #N`), catching non-default target branches while ignoring casual mentions.
+- **CI updates:** Uses `workflow_run` (`types: [completed]`) because GitHub Actions suppresses `check_suite` triggers for Actions-created check suites; reads CI status via GraphQL `statusCheckRollup` (covers both check runs and legacy commit statuses).
+- **Files & author history:** Paginates `GET /repos/{owner}/{repo}/pulls/{pull_number}/files` (`per_page=100`, up to GitHub's 3,000-file ceiling) and deduplicates author merged counts via `GET /search/issues?per_page=1` with bounded `Retry-After` handling.
+- **Comments:** Paginates issue comments, selects the oldest bot-authored marker match, skips `PATCH` when unchanged, and updates in place below `min-prs` rather than leaving stale rows.
+
+## Local Development
+
+Uses [Bun](https://bun.sh) (`>= 1.2`) for package management, bundling (`--target=node`), and tests. The built `dist/index.js` targets `node24` for GitHub Actions compatibility.
+
+```bash
+bun install --frozen-lockfile
+bun run typecheck
+bun run lint
+bun run build
+bun test
+```
+
+## Documentation & Architecture
+
+- [Specification](docs/product/spec.md) & [Acceptance Criteria](docs/product/acceptance-criteria.md)
+- [Architecture](docs/architecture/architecture.md), [ADRs](docs/architecture/ADR/), & [Threat Model](docs/architecture/pr-matrix-threat-model.md)
+- [Research](docs/product/research.md) & [Decisions](docs/product/decisions.md)

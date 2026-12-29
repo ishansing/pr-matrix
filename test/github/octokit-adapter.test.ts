@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { OctokitAdapter, type OctokitLike } from "../../src/github/octokit-adapter.ts";
+
+const repo = { owner: "acme", repo: "widgets" };
+
+function createMockOctokit(handlers: Partial<OctokitLike>): OctokitLike {
+  return {
+    graphql: handlers.graphql ?? (async () => ({})),
+    request: handlers.request ?? (async () => ({ data: [], headers: {} })),
+  };
+}
+
+test("getIssueCompetingPrs unions paginated closing refs and same-repo closing-keyword cross-refs", async () => {
+  const cursors: string[] = [];
+  const octokit = createMockOctokit({
+    graphql: async (query, vars) => {
+      if (query.includes("closedByPullRequestsReferences")) {
+        const cursor = typeof vars?.cursor === "string" ? vars.cursor : "first";
+        cursors.push(`closing:${cursor}`);
+        if (cursor === "first") {
+          return {
+            repository: {
+              issue: {
+                createdAt: "2026-12-01T00:00:00Z",
+                closedByPullRequestsReferences: {
+                  nodes: [{ number: 10 }],
+                  pageInfo: { hasNextPage: true, endCursor: "c2" },
+                },
+              },
+            },
+          };
+        }
+        return {
+          repository: {
+            issue: {
+              createdAt: "2026-12-01T00:00:00Z",
+              closedByPullRequestsReferences: {
+                nodes: [{ number: 11 }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        };
+      }
+      // CROSS_REFERENCED_EVENT query
+      return {
+        repository: {
+          issue: {
+            timelineItems: {
+              nodes: [
+                {
+                  isCrossRepository: false,
+                  source: {
+                    __typename: "PullRequest",
+                    number: 12,
+                    state: "OPEN",
+                    body: "Fixes #42 on release branch",
+                  },
+                },
+                {
+                  isCrossRepository: false,
+                  source: {
+                    __typename: "PullRequest",
+                    number: 13,
+                    state: "OPEN",
+                    body: "Related to #42",
+                  },
+                },
+                {
+                  isCrossRepository: false,
+                  source: {
+                    __typename: "PullRequest",
+                    number: 14,
+                    state: "CLOSED",
+                    body: "Fixes #42",
+                  },
+                },
+                {
+                  isCrossRepository: true,
+                  source: {
+                    __typename: "PullRequest",
+                    number: 15,
+                    state: "OPEN",
+                    body: "Fixes #42",
+                  },
+                },
+                {
+                  isCrossRepository: false,
+                  source: {
+                    __typename: "PullRequest",
+                    number: 10,
+                    state: "OPEN",
+                    body: "Fixes #42",
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      };
+    },
+  });
+
+  const adapter = new OctokitAdapter(octokit, repo);
+  const res = await adapter.getIssueCompetingPrs(42);
+  assert.equal(res.issueCreatedAt, "2026-12-01T00:00:00Z");
+  assert.deepEqual(res.prNumbers, [10, 11, 12]);
+  assert.deepEqual(cursors, ["closing:first", "closing:c2"]);
+});
+
+test("getPullRequestSnapshot maps CheckRun and StatusContext nodes", async () => {
+  const octokit = createMockOctokit({
+    graphql: async () => ({
+      repository: {
+        pullRequest: {
+          number: 10,
+          title: "Fix bug",
+          url: "https://github.com/acme/widgets/pull/10",
+          isDraft: false,
+          headRefOid: "deadbeef",
+          createdAt: "2026-12-01T01:00:00Z",
+          author: { login: "alice" },
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [
+                        { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" },
+                        { __typename: "StatusContext", state: "PENDING" },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    }),
+  });
+
+  const adapter = new OctokitAdapter(octokit, repo);
+  const snap = await adapter.getPullRequestSnapshot(10);
+  assert.equal(snap.authorLogin, "alice");
+  assert.equal(snap.headSha, "deadbeef");
+  assert.equal(snap.checks.length, 2);
+  assert.deepEqual(snap.checks[0], {
+    kind: "check_run",
+    status: "COMPLETED",
+    conclusion: "SUCCESS",
+  });
+  assert.deepEqual(snap.checks[1], { kind: "status_context", state: "PENDING" });
+});
+
+test("getPullRequestFiles paginates up to 3,000 files and flags truncated", async () => {
+  let pageCount = 0;
+  const octokit = createMockOctokit({
+    request: async () => {
+      pageCount++;
+      const data = Array.from({ length: 100 }, (_, i) => ({
+        filename: `src/f-${pageCount}-${i}.ts`,
+        additions: 1,
+        deletions: 0,
+        patch: "+x",
+      }));
+      return { data, headers: {} };
+    },
+  });
+
+  const adapter = new OctokitAdapter(octokit, repo);
+  const res = await adapter.getPullRequestFiles(10);
+  assert.equal(pageCount, 30);
+  assert.equal(res.files.length, 3000);
+  assert.equal(res.truncated, true);
+});
+
+test("getAuthorMergedPrCounts retries once on 429, marks capped/incomplete, and degrades failures", async () => {
+  const attempts = new Map<string, number>();
+  const octokit = createMockOctokit({
+    request: async (_route, params) => {
+      const q = String(params?.q ?? "");
+      const count = (attempts.get(q) ?? 0) + 1;
+      attempts.set(q, count);
+
+      if (q.includes("author:alice")) {
+        if (count === 1) {
+          const err = new Error("Rate limited") as Error & {
+            status?: number;
+            response?: { headers?: Record<string, string> };
+          };
+          err.status = 429;
+          err.response = { headers: { "retry-after": "0" } };
+          throw err;
+        }
+        return { data: { total_count: 7, incomplete_results: false }, headers: {} };
+      }
+      if (q.includes("author:bob")) {
+        return { data: { total_count: 1500, incomplete_results: false }, headers: {} };
+      }
+      throw new Error("Boom");
+    },
+  });
+
+  const adapter = new OctokitAdapter(octokit, repo, { maxRetryDelayMs: 5 });
+  const counts = await adapter.getAuthorMergedPrCounts(["alice", "bob", "carol", "ghost"]);
+  assert.deepEqual(counts.get("alice"), { kind: "exact", count: 7 });
+  assert.deepEqual(counts.get("bob"), { kind: "capped", count: 1000 });
+  assert.deepEqual(counts.get("carol"), { kind: "unavailable" });
+  assert.deepEqual(counts.get("ghost"), { kind: "unavailable" });
+});
+
+test("listIssueComments paginates and preserves author metadata", async () => {
+  let calls = 0;
+  const octokit = createMockOctokit({
+    request: async () => {
+      calls++;
+      if (calls === 1) {
+        return {
+          data: Array.from({ length: 100 }, (_, i) => ({
+            id: i + 1,
+            body: `c${i}`,
+            user: { login: "alice", type: "User" },
+          })),
+          headers: {},
+        };
+      }
+      return {
+        data: [{ id: 101, body: "bot", user: { login: "github-actions[bot]", type: "Bot" } }],
+        headers: {},
+      };
+    },
+  });
+
+  const adapter = new OctokitAdapter(octokit, repo);
+  const comments = await adapter.listIssueComments(42);
+  assert.equal(comments.length, 101);
+  assert.equal(comments[100]?.authorType, "Bot");
+});
