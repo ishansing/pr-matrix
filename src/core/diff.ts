@@ -1,3 +1,4 @@
+import { matchesGlob } from "./config.ts";
 import type { DiffFile, NearestPeer } from "./types.ts";
 
 const IGNORED_BASENAMES = new Set([
@@ -27,15 +28,15 @@ function normalizePathAndBase(rawPath: string): { path: string; base: string } {
   return { path, base };
 }
 
-export function isIgnoredFile(rawPath: string): boolean {
+export function isIgnoredFile(rawPath: string, extraPatterns: string[] = []): boolean {
   const { path, base } = normalizePathAndBase(rawPath);
   if (IGNORED_BASENAMES.has(base)) return true;
   if (IGNORED_SUFFIXES.some((suffix) => path.endsWith(suffix))) return true;
   if (path.startsWith("dist/") || path.includes("/dist/")) return true;
-  return false;
+  return extraPatterns.some((pattern) => matchesGlob(path, pattern));
 }
 
-export function isTestFile(rawPath: string): boolean {
+export function isTestFile(rawPath: string, extraPatterns: string[] = []): boolean {
   const { path, base } = normalizePathAndBase(rawPath);
   if (
     path.includes("/__tests__/") ||
@@ -47,7 +48,7 @@ export function isTestFile(rawPath: string): boolean {
   ) {
     return true;
   }
-  return (
+  if (
     /\.test\.[^./]+$/.test(base) ||
     /\.spec\.[^./]+$/.test(base) ||
     /_test\.go$/.test(base) ||
@@ -55,7 +56,10 @@ export function isTestFile(rawPath: string): boolean {
     /_test\.py$/.test(base) ||
     /test\.java$/.test(base) ||
     /_spec\.rb$/.test(base)
-  );
+  ) {
+    return true;
+  }
+  return extraPatterns.some((pattern) => matchesGlob(path, pattern));
 }
 
 interface PreparedPr {
@@ -88,14 +92,17 @@ function containmentScore(a: Set<string>, b: Set<string>): number {
   return setIntersectionSize(a, b) / a.size;
 }
 
-function preparePr(pr: { number: number; files: DiffFile[] }): PreparedPr {
+function preparePr(
+  pr: { number: number; files: DiffFile[] },
+  extraIgnorePaths: string[] = [],
+): PreparedPr {
   const lineTokens = new Set<string>();
   const filePaths = new Set<string>();
   let usePathFallback = false;
   let seenLines = 0;
 
   for (const file of pr.files) {
-    if (isIgnoredFile(file.filename)) continue;
+    if (isIgnoredFile(file.filename, extraIgnorePaths)) continue;
     const normPath = normalizePath(file.filename);
     filePaths.add(normPath);
 
@@ -133,8 +140,9 @@ function preparePr(pr: { number: number; files: DiffFile[] }): PreparedPr {
 
 export function computePairwiseSimilarity(
   prs: Array<{ number: number; files: DiffFile[] }>,
+  extraIgnorePaths: string[] = [],
 ): Map<number, NearestPeer | null> {
-  const prepared = prs.map(preparePr);
+  const prepared = prs.map((pr) => preparePr(pr, extraIgnorePaths));
   const result = new Map<number, NearestPeer | null>();
 
   for (let i = 0; i < prepared.length; i++) {
@@ -170,8 +178,9 @@ export function computePairwiseSimilarity(
 export function assignDuplicateClusters(
   prs: Array<{ number: number; files: DiffFile[] }>,
   threshold = DUPLICATE_CLUSTER_THRESHOLD,
+  extraIgnorePaths: string[] = [],
 ): Map<number, string | null> {
-  const prepared = prs.map(preparePr);
+  const prepared = prs.map((pr) => preparePr(pr, extraIgnorePaths));
   const adj = new Map<number, number[]>();
   for (const pr of prepared) {
     adj.set(pr.number, []);

@@ -215,3 +215,35 @@ test("bounds concurrent PR snapshot fetches to at most 5 in flight", async () =>
   await runPrMatrix(config, { kind: "issue", issueNumber: 88 }, gh);
   assert.ok(maxActive <= 5, `expected maxActive <= 5, got ${maxActive}`);
 });
+
+test("applies .github/pr-matrix.json config and degrades cleanly on 403", async () => {
+  const gh = new FakeGitHubAdapter();
+  seedTwoPrs(gh, 90);
+  gh.files.set(10, {
+    files: [
+      { filename: "src/a.ts", additions: 2, deletions: 0, patch: "+a" },
+      { filename: "gen/api.pb.go", additions: 500, deletions: 0, patch: "+big" },
+      { filename: "e2e/smoke.ts", additions: 1, deletions: 0, patch: "+ok" },
+    ],
+    truncated: false,
+  });
+  gh.repoConfigRaw = JSON.stringify({
+    ignorePaths: ["gen/**"],
+    testPaths: ["e2e/**"],
+    minPrs: 2,
+  });
+
+  const res = await runPrMatrix(config, { kind: "issue", issueNumber: 90 }, gh);
+  assert.equal(res.created, 1);
+  const body = gh.comments.get(90)?.[0]?.body ?? "";
+  assert.ok(body.includes("1 ignored"));
+  assert.ok(body.includes("| yes |"));
+
+  // 403 reading repo config falls back to defaults with warning
+  const gh2 = new FakeGitHubAdapter();
+  seedTwoPrs(gh2, 91);
+  gh2.failRepoConfig = true;
+  const res2 = await runPrMatrix(config, { kind: "issue", issueNumber: 91 }, gh2);
+  assert.equal(res2.created, 1);
+  assert.ok(res2.warnings.some((w) => /pr-matrix\.json/i.test(w)));
+});

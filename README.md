@@ -70,6 +70,23 @@ jobs:
 | `command` | `/pr-matrix` | Standalone issue-comment command restricted to `OWNER`/`MEMBER`/`COLLABORATOR` |
 | `issue-number` | `""` | Optional manual override (e.g. `workflow_dispatch`) |
 
+## Optional Repository Config (`.github/pr-matrix.json`)
+
+Add an optional JSON file on the **default branch** (PR head copies are never read) to extend built-in patterns or override defaults. Add `contents: read` to workflow `permissions:` if you use it; without `contents: read` or when absent, `pr-matrix` falls back cleanly to built-in defaults.
+
+```json
+{
+  "ignorePaths": ["**/*.pb.go", "src/generated/**"],
+  "testPaths": ["**/e2e/**"],
+  "minPrs": 2,
+  "maxRows": 30
+}
+```
+
+- `ignorePaths` / `testPaths`: additive glob patterns (`*` matches within a segment, `**` crosses `/`), max 50 entries, max 128 chars each.
+- `minPrs` / `maxRows`: positive integers overriding Action defaults when present.
+- Invalid JSON or schema errors log a non-fatal warning and fall back to defaults.
+
 ## GitHub API Notes
 
 - **Linkage:** Unions GraphQL `Issue.closedByPullRequestsReferences` (`includeClosedPrs: false`, `excludeUserLinked: false`) with open same-repo PRs from `Issue.timelineItems` (`CROSS_REFERENCED_EVENT`) whose body contains a strict closing keyword (`Fixes`/`Closes`/`Resolves #N`), catching non-default target branches while ignoring casual mentions.

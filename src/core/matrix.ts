@@ -96,9 +96,11 @@ function compareRows(a: MatrixRow, b: MatrixRow): number {
 }
 
 export function buildMatrix(input: MatrixInput): MatrixResult {
+  const ignorePaths = input.config?.ignorePaths ?? [];
+  const testPaths = input.config?.testPaths ?? [];
   const similarityInput = input.prs.map((pr) => ({ number: pr.number, files: pr.files }));
-  const similarityByPr = computePairwiseSimilarity(similarityInput);
-  const clusterByPr = assignDuplicateClusters(similarityInput);
+  const similarityByPr = computePairwiseSimilarity(similarityInput, ignorePaths);
+  const clusterByPr = assignDuplicateClusters(similarityInput, undefined, ignorePaths);
 
   const rows: MatrixRow[] = input.prs.map((pr) => {
     let additions = 0;
@@ -108,14 +110,14 @@ export function buildMatrix(input: MatrixInput): MatrixResult {
     let touchesTests = false;
 
     for (const file of pr.files) {
-      if (isIgnoredFile(file.filename)) {
+      if (isIgnoredFile(file.filename, ignorePaths)) {
         ignoredFileCount++;
         continue;
       }
       fileCount++;
       additions += file.additions;
       deletions += file.deletions;
-      if (!touchesTests && isTestFile(file.filename)) {
+      if (!touchesTests && isTestFile(file.filename, testPaths)) {
         touchesTests = true;
       }
     }

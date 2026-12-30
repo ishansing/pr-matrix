@@ -8381,6 +8381,128 @@ function authorizeAndParseEvent(eventName, payload, config) {
   return null;
 }
 
+// src/core/config.ts
+var MAX_CONFIG_BYTES = 16384;
+var MAX_PATTERNS = 50;
+var MAX_PATTERN_LENGTH = 128;
+function matchesGlob(rawPath, rawPattern) {
+  const path = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  const pattern = rawPattern.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+  const tokens = [];
+  for (let i = 0;i < pattern.length; i++) {
+    if (pattern[i] === "*" && pattern[i + 1] === "*") {
+      while (pattern[i + 1] === "*")
+        i++;
+      if (pattern[i + 1] === "/")
+        i++;
+      tokens.push({ kind: "globstar" });
+    } else if (pattern[i] === "*") {
+      tokens.push({ kind: "star" });
+    } else {
+      tokens.push({ kind: "lit", ch: pattern[i] ?? "" });
+    }
+  }
+  const m = tokens.length;
+  let prev = new Array(m + 1).fill(false);
+  prev[0] = true;
+  for (let j = 1;j <= m; j++) {
+    const tok = tokens[j - 1];
+    if (tok && (tok.kind === "star" || tok.kind === "globstar")) {
+      prev[j] = prev[j - 1] ?? false;
+    }
+  }
+  for (let i = 0;i < path.length; i++) {
+    const ch = path[i];
+    const curr = new Array(m + 1).fill(false);
+    for (let j = 1;j <= m; j++) {
+      const tok = tokens[j - 1];
+      if (!tok)
+        continue;
+      if (tok.kind === "globstar") {
+        curr[j] = (curr[j - 1] ?? false) || (prev[j] ?? false);
+      } else if (tok.kind === "star") {
+        curr[j] = (curr[j - 1] ?? false) || ch !== "/" && (prev[j] ?? false);
+      } else if (tok.ch === ch) {
+        curr[j] = prev[j - 1] ?? false;
+      }
+    }
+    prev = curr;
+  }
+  return prev[m] ?? false;
+}
+function parsePatternList(value, field) {
+  if (value === undefined)
+    return { list: [] };
+  if (!Array.isArray(value)) {
+    return { list: [], error: `${field} must be an array of strings` };
+  }
+  if (value.length > MAX_PATTERNS) {
+    return { list: [], error: `${field} exceeds max ${MAX_PATTERNS} patterns` };
+  }
+  const out = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item.trim().length === 0) {
+      return { list: [], error: `${field} entries must be non-empty strings` };
+    }
+    if (item.length > MAX_PATTERN_LENGTH) {
+      return { list: [], error: `${field} entries must be <= ${MAX_PATTERN_LENGTH} chars` };
+    }
+    out.push(item.trim());
+  }
+  return { list: out };
+}
+function parseOptionalPositiveInt(value, field) {
+  if (value === undefined)
+    return {};
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    return { error: `${field} must be a positive integer` };
+  }
+  return { value };
+}
+function parseRepoConfig(raw) {
+  if (raw.length > MAX_CONFIG_BYTES) {
+    return {
+      config: null,
+      warning: `Ignoring .github/pr-matrix.json: exceeds ${MAX_CONFIG_BYTES} bytes`
+    };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { config: null, warning: "Ignoring .github/pr-matrix.json: invalid JSON" };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { config: null, warning: "Ignoring .github/pr-matrix.json: expected a JSON object" };
+  }
+  const obj = parsed;
+  const ignoreRes = parsePatternList(obj.ignorePaths, "ignorePaths");
+  if (ignoreRes.error) {
+    return { config: null, warning: `Ignoring .github/pr-matrix.json: ${ignoreRes.error}` };
+  }
+  const testRes = parsePatternList(obj.testPaths, "testPaths");
+  if (testRes.error) {
+    return { config: null, warning: `Ignoring .github/pr-matrix.json: ${testRes.error}` };
+  }
+  const minPrsRes = parseOptionalPositiveInt(obj.minPrs, "minPrs");
+  if (minPrsRes.error) {
+    return { config: null, warning: `Ignoring .github/pr-matrix.json: ${minPrsRes.error}` };
+  }
+  const maxRowsRes = parseOptionalPositiveInt(obj.maxRows, "maxRows");
+  if (maxRowsRes.error) {
+    return { config: null, warning: `Ignoring .github/pr-matrix.json: ${maxRowsRes.error}` };
+  }
+  const config = {
+    ignorePaths: ignoreRes.list,
+    testPaths: testRes.list
+  };
+  if (minPrsRes.value !== undefined)
+    config.minPrs = minPrsRes.value;
+  if (maxRowsRes.value !== undefined)
+    config.maxRows = maxRowsRes.value;
+  return { config };
+}
+
 // src/core/keywords.ts
 var CLOSING_KEYWORD_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)(?:([a-z0-9._-]+\/[a-z0-9._-]+))?#([1-9][0-9]*)\b/gi;
 function stripHtmlComments(text) {
@@ -8485,7 +8607,7 @@ function normalizePathAndBase(rawPath) {
   const base = path.slice(path.lastIndexOf("/") + 1);
   return { path, base };
 }
-function isIgnoredFile(rawPath) {
+function isIgnoredFile(rawPath, extraPatterns = []) {
   const { path, base } = normalizePathAndBase(rawPath);
   if (IGNORED_BASENAMES.has(base))
     return true;
@@ -8493,14 +8615,17 @@ function isIgnoredFile(rawPath) {
     return true;
   if (path.startsWith("dist/") || path.includes("/dist/"))
     return true;
-  return false;
+  return extraPatterns.some((pattern) => matchesGlob(path, pattern));
 }
-function isTestFile(rawPath) {
+function isTestFile(rawPath, extraPatterns = []) {
   const { path, base } = normalizePathAndBase(rawPath);
   if (path.includes("/__tests__/") || path.startsWith("__tests__/") || path.includes("/tests/") || path.startsWith("tests/") || path.includes("/test/") || path.startsWith("test/")) {
     return true;
   }
-  return /\.test\.[^./]+$/.test(base) || /\.spec\.[^./]+$/.test(base) || /_test\.go$/.test(base) || /^test_.*\.py$/.test(base) || /_test\.py$/.test(base) || /test\.java$/.test(base) || /_spec\.rb$/.test(base);
+  if (/\.test\.[^./]+$/.test(base) || /\.spec\.[^./]+$/.test(base) || /_test\.go$/.test(base) || /^test_.*\.py$/.test(base) || /_test\.py$/.test(base) || /test\.java$/.test(base) || /_spec\.rb$/.test(base)) {
+    return true;
+  }
+  return extraPatterns.some((pattern) => matchesGlob(path, pattern));
 }
 var DUPLICATE_CLUSTER_THRESHOLD = 0.8;
 function setIntersectionSize(a, b) {
@@ -8524,13 +8649,13 @@ function containmentScore(a, b) {
     return 0;
   return setIntersectionSize(a, b) / a.size;
 }
-function preparePr(pr) {
+function preparePr(pr, extraIgnorePaths = []) {
   const lineTokens = new Set;
   const filePaths = new Set;
   let usePathFallback = false;
   let seenLines = 0;
   for (const file of pr.files) {
-    if (isIgnoredFile(file.filename))
+    if (isIgnoredFile(file.filename, extraIgnorePaths))
       continue;
     const normPath = normalizePath(file.filename);
     filePaths.add(normPath);
@@ -8558,8 +8683,8 @@ function preparePr(pr) {
   }
   return { number: pr.number, lineTokens, filePaths, usePathFallback };
 }
-function computePairwiseSimilarity(prs) {
-  const prepared = prs.map(preparePr);
+function computePairwiseSimilarity(prs, extraIgnorePaths = []) {
+  const prepared = prs.map((pr) => preparePr(pr, extraIgnorePaths));
   const result = new Map;
   for (let i = 0;i < prepared.length; i++) {
     const current = prepared[i];
@@ -8585,8 +8710,8 @@ function computePairwiseSimilarity(prs) {
   }
   return result;
 }
-function assignDuplicateClusters(prs, threshold = DUPLICATE_CLUSTER_THRESHOLD) {
-  const prepared = prs.map(preparePr);
+function assignDuplicateClusters(prs, threshold = DUPLICATE_CLUSTER_THRESHOLD, extraIgnorePaths = []) {
+  const prepared = prs.map((pr) => preparePr(pr, extraIgnorePaths));
   const adj = new Map;
   for (const pr of prepared) {
     adj.set(pr.number, []);
@@ -8734,9 +8859,11 @@ function compareRows(a, b) {
   return a.number - b.number;
 }
 function buildMatrix(input) {
+  const ignorePaths = input.config?.ignorePaths ?? [];
+  const testPaths = input.config?.testPaths ?? [];
   const similarityInput = input.prs.map((pr) => ({ number: pr.number, files: pr.files }));
-  const similarityByPr = computePairwiseSimilarity(similarityInput);
-  const clusterByPr = assignDuplicateClusters(similarityInput);
+  const similarityByPr = computePairwiseSimilarity(similarityInput, ignorePaths);
+  const clusterByPr = assignDuplicateClusters(similarityInput, undefined, ignorePaths);
   const rows = input.prs.map((pr) => {
     let additions = 0;
     let deletions = 0;
@@ -8744,14 +8871,14 @@ function buildMatrix(input) {
     let ignoredFileCount = 0;
     let touchesTests = false;
     for (const file of pr.files) {
-      if (isIgnoredFile(file.filename)) {
+      if (isIgnoredFile(file.filename, ignorePaths)) {
         ignoredFileCount++;
         continue;
       }
       fileCount++;
       additions += file.additions;
       deletions += file.deletions;
-      if (!touchesTests && isTestFile(file.filename)) {
+      if (!touchesTests && isTestFile(file.filename, testPaths)) {
         touchesTests = true;
       }
     }
@@ -9010,6 +9137,21 @@ async function runPrMatrix(config, trigger, github) {
   const issueNumbers = await resolveAffectedIssues(config, trigger, github, summary.warnings);
   if (issueNumbers.length === 0)
     return summary;
+  let repoConfig = null;
+  try {
+    const rawConfig = await github.getRepoConfig();
+    if (rawConfig !== null) {
+      const parsed = parseRepoConfig(rawConfig);
+      if (parsed.warning)
+        summary.warnings.push(parsed.warning);
+      repoConfig = parsed.config;
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    summary.warnings.push(`Could not read .github/pr-matrix.json from default branch: ${msg}`);
+  }
+  const effectiveMinPrs = repoConfig?.minPrs ?? config.minPrs;
+  const effectiveMaxRows = repoConfig?.maxRows ?? config.maxRows;
   const actorLogin = await github.getActorLogin();
   for (const issueNumber of issueNumbers) {
     summary.issuesProcessed++;
@@ -9018,7 +9160,7 @@ async function runPrMatrix(config, trigger, github) {
     const uniquePrNumbers = [...new Set(prNumbers)].sort((a, b) => a - b);
     const comments = await github.listIssueComments(issueNumber);
     const canonical = selectCanonicalComment(comments, marker, actorLogin, issueNumber, summary.warnings);
-    if (uniquePrNumbers.length < config.minPrs && canonical === null) {
+    if (uniquePrNumbers.length < effectiveMinPrs && canonical === null) {
       summary.skippedBelowThreshold++;
       continue;
     }
@@ -9054,11 +9196,12 @@ async function runPrMatrix(config, trigger, github) {
       repo: config.repo,
       issueNumber,
       issueCreatedAt,
-      prs
+      prs,
+      config: repoConfig ? { ignorePaths: repoConfig.ignorePaths, testPaths: repoConfig.testPaths } : undefined
     });
     const body = renderMatrixComment(matrix, {
-      minPrs: config.minPrs,
-      maxRows: config.maxRows
+      minPrs: effectiveMinPrs,
+      maxRows: effectiveMaxRows
     });
     if (canonical === null) {
       await github.createIssueComment(issueNumber, body);
@@ -9262,6 +9405,26 @@ class OctokitAdapter {
     }
     this.cachedActorLogin = "github-actions[bot]";
     return this.cachedActorLogin;
+  }
+  async getRepoConfig() {
+    try {
+      const resp = await this.octokit.request("GET /repos/{owner}/{repo}/contents/{path}", {
+        owner: this.repo.owner,
+        repo: this.repo.repo,
+        path: ".github/pr-matrix.json"
+      });
+      const data = resp.data;
+      if (data?.type !== "file" || data.encoding !== "base64")
+        return null;
+      if (typeof data.content !== "string")
+        return null;
+      return Buffer.from(data.content, "base64").toString("utf8");
+    } catch (err) {
+      const status = typeof err === "object" && err !== null ? err.status : null;
+      if (status === 404)
+        return null;
+      throw err;
+    }
   }
   async getPrClosingIssues(prNumber) {
     const currentRepo = `${this.repo.owner}/${this.repo.repo}`.toLowerCase();

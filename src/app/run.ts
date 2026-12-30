@@ -1,7 +1,8 @@
+import { parseRepoConfig } from "../core/config.ts";
 import { extractClosingIssueNumbers } from "../core/keywords.ts";
 import { buildMatrix } from "../core/matrix.ts";
 import { formatMarker, renderMatrixComment } from "../core/render.ts";
-import type { MergedPrCount, PullRequestWithData } from "../core/types.ts";
+import type { MergedPrCount, PullRequestWithData, RepoConfig } from "../core/types.ts";
 import type { GitHubPort, IssueComment } from "../github/port.ts";
 import type { ActionConfig, ParsedTrigger } from "./events.ts";
 
@@ -133,6 +134,22 @@ export async function runPrMatrix(
 
   const issueNumbers = await resolveAffectedIssues(config, trigger, github, summary.warnings);
   if (issueNumbers.length === 0) return summary;
+
+  let repoConfig: RepoConfig | null = null;
+  try {
+    const rawConfig = await github.getRepoConfig();
+    if (rawConfig !== null) {
+      const parsed = parseRepoConfig(rawConfig);
+      if (parsed.warning) summary.warnings.push(parsed.warning);
+      repoConfig = parsed.config;
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    summary.warnings.push(`Could not read .github/pr-matrix.json from default branch: ${msg}`);
+  }
+
+  const effectiveMinPrs = repoConfig?.minPrs ?? config.minPrs;
+  const effectiveMaxRows = repoConfig?.maxRows ?? config.maxRows;
   const actorLogin = await github.getActorLogin();
 
   for (const issueNumber of issueNumbers) {
@@ -149,7 +166,7 @@ export async function runPrMatrix(
       summary.warnings,
     );
 
-    if (uniquePrNumbers.length < config.minPrs && canonical === null) {
+    if (uniquePrNumbers.length < effectiveMinPrs && canonical === null) {
       summary.skippedBelowThreshold++;
       continue;
     }
@@ -204,10 +221,13 @@ export async function runPrMatrix(
       issueNumber,
       issueCreatedAt,
       prs,
+      config: repoConfig
+        ? { ignorePaths: repoConfig.ignorePaths, testPaths: repoConfig.testPaths }
+        : undefined,
     });
     const body = renderMatrixComment(matrix, {
-      minPrs: config.minPrs,
-      maxRows: config.maxRows,
+      minPrs: effectiveMinPrs,
+      maxRows: effectiveMaxRows,
     });
 
     if (canonical === null) {

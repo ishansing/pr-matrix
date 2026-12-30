@@ -76,11 +76,19 @@ export interface CompareLink {
   url: string;
 }
 
+export interface RepoConfig {
+  ignorePaths: string[];
+  testPaths: string[];
+  minPrs?: number;
+  maxRows?: number;
+}
+
 export interface MatrixInput {
   repo: RepoRef;
   issueNumber: number;
   issueCreatedAt: string;
   prs: PullRequestWithData[];
+  config?: Pick<RepoConfig, "ignorePaths" | "testPaths">;
 }
 
 export interface MatrixResult {

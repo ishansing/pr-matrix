@@ -298,3 +298,27 @@ test("listIssueComments paginates and preserves author metadata", async () => {
   assert.equal(comments.length, 101);
   assert.equal(comments[100]?.authorType, "Bot");
 });
+
+test("getRepoConfig decodes default-branch base64 JSON and returns null on 404", async () => {
+  const encoded = Buffer.from(JSON.stringify({ minPrs: 3 }), "utf8").toString("base64");
+  const octokitOk = createMockOctokit({
+    request: async (route, params) => {
+      assert.equal(route, "GET /repos/{owner}/{repo}/contents/{path}");
+      assert.equal(params?.path, ".github/pr-matrix.json");
+      assert.equal("ref" in (params ?? {}), false); // must read default branch only
+      return { data: { type: "file", encoding: "base64", content: encoded } };
+    },
+  });
+  const adapterOk = new OctokitAdapter(octokitOk, repo);
+  assert.equal(await adapterOk.getRepoConfig(), JSON.stringify({ minPrs: 3 }));
+
+  const octokit404 = createMockOctokit({
+    request: async () => {
+      const err = new Error("Not Found") as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    },
+  });
+  const adapter404 = new OctokitAdapter(octokit404, repo);
+  assert.equal(await adapter404.getRepoConfig(), null);
+});

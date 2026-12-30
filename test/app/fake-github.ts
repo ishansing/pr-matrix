@@ -10,6 +10,8 @@ export class FakeGitHubAdapter implements GitHubPort {
   authorCounts = new Map<string, MergedPrCount>();
   comments = new Map<number, IssueComment[]>();
   actorLogin = "github-actions[bot]";
+  repoConfigRaw: string | null = null;
+  failRepoConfig = false;
 
   calls = {
     authorCountBatches: [] as string[][],
@@ -24,6 +26,15 @@ export class FakeGitHubAdapter implements GitHubPort {
 
   async getActorLogin(): Promise<string> {
     return this.actorLogin;
+  }
+
+  async getRepoConfig(): Promise<string | null> {
+    if (this.failRepoConfig) {
+      const err = new Error("Forbidden") as Error & { status?: number };
+      err.status = 403;
+      throw err;
+    }
+    return this.repoConfigRaw;
   }
 
   async getPrClosingIssues(prNumber: number): Promise<{ body: string; issueNumbers: number[] }> {

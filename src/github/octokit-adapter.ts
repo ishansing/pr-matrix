@@ -94,6 +94,26 @@ export class OctokitAdapter implements GitHubPort {
     return this.cachedActorLogin;
   }
 
+  async getRepoConfig(): Promise<string | null> {
+    try {
+      // Omit `ref` so GitHub reads strictly from the default branch (TM-001 / TM-009).
+      const resp = await this.octokit.request("GET /repos/{owner}/{repo}/contents/{path}", {
+        owner: this.repo.owner,
+        repo: this.repo.repo,
+        path: ".github/pr-matrix.json",
+      });
+      const data = resp.data as { type?: unknown; encoding?: unknown; content?: unknown } | null;
+      if (data?.type !== "file" || data.encoding !== "base64") return null;
+      if (typeof data.content !== "string") return null;
+      return Buffer.from(data.content, "base64").toString("utf8");
+    } catch (err) {
+      const status =
+        typeof err === "object" && err !== null ? (err as { status?: unknown }).status : null;
+      if (status === 404) return null;
+      throw err;
+    }
+  }
+
   async getPrClosingIssues(prNumber: number): Promise<{ body: string; issueNumbers: number[] }> {
     const currentRepo = `${this.repo.owner}/${this.repo.repo}`.toLowerCase();
     const issueNumbers = new Set<number>();

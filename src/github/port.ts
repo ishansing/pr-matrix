@@ -9,6 +9,7 @@ export interface IssueComment {
 
 export interface GitHubPort {
   getActorLogin(): Promise<string>;
+  getRepoConfig(): Promise<string | null>;
   getPrClosingIssues(prNumber: number): Promise<{ body: string; issueNumbers: number[] }>;
   findOpenPrsByCommit(sha: string): Promise<number[]>;
   getIssueCompetingPrs(
