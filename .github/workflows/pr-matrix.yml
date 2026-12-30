@@ -26,7 +26,7 @@ jobs:
   triage:
     runs-on: ubuntu-latest
     steps:
-      - uses: ishansing/pr-matrix@adccabfd40b5c68939058429d755a6680e5046c7
+      - uses: ishansing/pr-matrix@362529c37022da29ffdecaecec3414de8a4fbec6
         with:
           github-token: ${{ github.token }}
           issue-number: ${{ inputs.issue-number }}
