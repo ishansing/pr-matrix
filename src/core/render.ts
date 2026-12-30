@@ -2,6 +2,7 @@ import type { MatrixResult, MatrixRow, MergedPrCount, RenderOptions } from "./ty
 
 const MAX_COMMENT_LENGTH = 60_000;
 const DEFAULT_TITLE_MAX = 60;
+const MAX_OMITTED_LINKS = 25;
 
 export function formatMarker(issueNumber: number): string {
   return `<!-- pr-matrix:issue-${issueNumber} -->`;
@@ -68,9 +69,55 @@ function renderRow(row: MatrixRow, titleMax: number): string {
   return `| ${prLink} | ${status} | ${author} | ${merged} | ${formatDiffCell(row)} | ${tests} | ${row.ciStatus} | ${peer} | +${row.elapsedLabel} |`;
 }
 
-function buildBody(matrix: MatrixResult, visibleRows: MatrixRow[], titleMax: number): string {
+function buildDetailsSection(matrix: MatrixResult, omittedRows: MatrixRow[]): string[] {
+  const sections: string[] = [];
+
+  const clusters = new Map<string, number[]>();
+  for (const row of matrix.rows) {
+    if (!row.clusterId) continue;
+    const list = clusters.get(row.clusterId) ?? [];
+    list.push(row.number);
+    clusters.set(row.clusterId, list);
+  }
+  if (clusters.size > 0) {
+    const clusterLines = [...clusters.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+      .map(([id, nums]) => {
+        const sorted = [...nums].sort((x, y) => x - y).map((n) => `#${n}`);
+        return `- **${id}:** ${sorted.join(", ")}`;
+      });
+    sections.push("Near-duplicate clusters:", ...clusterLines);
+  }
+
+  if (omittedRows.length > 0) {
+    if (sections.length > 0) sections.push("");
+    const shown = omittedRows.slice(0, MAX_OMITTED_LINKS);
+    const links = shown.map((r) => `[#${r.number}](${r.url})`).join(", ");
+    const extra = omittedRows.length - shown.length;
+    sections.push(`Omitted PRs: ${links}${extra > 0 ? ` (+${extra} more)` : ""}`);
+  }
+
+  if (sections.length === 0) return [];
+  return [
+    "",
+    "<details>",
+    "<summary>Additional details</summary>",
+    "",
+    ...sections,
+    "",
+    "</details>",
+  ];
+}
+
+function buildBody(
+  matrix: MatrixResult,
+  visibleRows: MatrixRow[],
+  titleMax: number,
+  includeDetails = true,
+): string {
   const marker = formatMarker(matrix.issueNumber);
-  const omittedCount = matrix.rows.length - visibleRows.length;
+  const omittedRows = matrix.rows.slice(visibleRows.length);
+  const omittedCount = omittedRows.length;
   const header = [
     marker,
     `### Competing PR Matrix (${matrix.rows.length} open)`,
@@ -111,6 +158,10 @@ function buildBody(matrix: MatrixResult, visibleRows: MatrixRow[], titleMax: num
     footer.push("", ...footnotes);
   }
 
+  if (includeDetails) {
+    footer.push(...buildDetailsSection(matrix, omittedRows));
+  }
+
   footer.push("", "_Automated deterministic triage via `pr-matrix` (read/comment only)._");
   return [...header, ...tableRows, ...footer].join("\n");
 }
@@ -133,7 +184,7 @@ export function renderMatrixComment(matrix: MatrixResult, opts: RenderOptions): 
 
   let limit = Math.min(opts.maxRows, matrix.rows.length);
   let titleMax = DEFAULT_TITLE_MAX;
-  let body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax);
+  let body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax, true);
 
   while (body.length > MAX_COMMENT_LENGTH && (limit > 1 || titleMax > 12)) {
     if (titleMax > 24) {
@@ -143,7 +194,11 @@ export function renderMatrixComment(matrix: MatrixResult, opts: RenderOptions): 
     } else {
       titleMax = 12;
     }
-    body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax);
+    body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax, true);
+  }
+
+  if (body.length > MAX_COMMENT_LENGTH) {
+    body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax, false);
   }
 
   return body;

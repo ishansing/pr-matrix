@@ -8933,6 +8933,7 @@ function buildMatrix(input) {
 // src/core/render.ts
 var MAX_COMMENT_LENGTH = 60000;
 var DEFAULT_TITLE_MAX = 60;
+var MAX_OMITTED_LINKS = 25;
 function formatMarker(issueNumber) {
   return `<!-- pr-matrix:issue-${issueNumber} -->`;
 }
@@ -8982,9 +8983,47 @@ function renderRow(row, titleMax) {
   const peer = formatPeerCell(row);
   return `| ${prLink} | ${status} | ${author} | ${merged} | ${formatDiffCell(row)} | ${tests} | ${row.ciStatus} | ${peer} | +${row.elapsedLabel} |`;
 }
-function buildBody(matrix, visibleRows, titleMax) {
+function buildDetailsSection(matrix, omittedRows) {
+  const sections = [];
+  const clusters = new Map;
+  for (const row of matrix.rows) {
+    if (!row.clusterId)
+      continue;
+    const list = clusters.get(row.clusterId) ?? [];
+    list.push(row.number);
+    clusters.set(row.clusterId, list);
+  }
+  if (clusters.size > 0) {
+    const clusterLines = [...clusters.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([id, nums]) => {
+      const sorted = [...nums].sort((x, y) => x - y).map((n) => `#${n}`);
+      return `- **${id}:** ${sorted.join(", ")}`;
+    });
+    sections.push("Near-duplicate clusters:", ...clusterLines);
+  }
+  if (omittedRows.length > 0) {
+    if (sections.length > 0)
+      sections.push("");
+    const shown = omittedRows.slice(0, MAX_OMITTED_LINKS);
+    const links = shown.map((r) => `[#${r.number}](${r.url})`).join(", ");
+    const extra = omittedRows.length - shown.length;
+    sections.push(`Omitted PRs: ${links}${extra > 0 ? ` (+${extra} more)` : ""}`);
+  }
+  if (sections.length === 0)
+    return [];
+  return [
+    "",
+    "<details>",
+    "<summary>Additional details</summary>",
+    "",
+    ...sections,
+    "",
+    "</details>"
+  ];
+}
+function buildBody(matrix, visibleRows, titleMax, includeDetails = true) {
   const marker = formatMarker(matrix.issueNumber);
-  const omittedCount = matrix.rows.length - visibleRows.length;
+  const omittedRows = matrix.rows.slice(visibleRows.length);
+  const omittedCount = omittedRows.length;
   const header = [
     marker,
     `### Competing PR Matrix (${matrix.rows.length} open)`,
@@ -9022,6 +9061,9 @@ function buildBody(matrix, visibleRows, titleMax) {
   if (footnotes.length > 0) {
     footer.push("", ...footnotes);
   }
+  if (includeDetails) {
+    footer.push(...buildDetailsSection(matrix, omittedRows));
+  }
   footer.push("", "_Automated deterministic triage via `pr-matrix` (read/comment only)._");
   return [...header, ...tableRows, ...footer].join(`
 `);
@@ -9043,7 +9085,7 @@ _Automated deterministic triage via \`pr-matrix\` (read/comment only)._`;
   }
   let limit = Math.min(opts.maxRows, matrix.rows.length);
   let titleMax = DEFAULT_TITLE_MAX;
-  let body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax);
+  let body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax, true);
   while (body.length > MAX_COMMENT_LENGTH && (limit > 1 || titleMax > 12)) {
     if (titleMax > 24) {
       titleMax = Math.max(24, titleMax - 12);
@@ -9052,7 +9094,10 @@ _Automated deterministic triage via \`pr-matrix\` (read/comment only)._`;
     } else {
       titleMax = 12;
     }
-    body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax);
+    body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax, true);
+  }
+  if (body.length > MAX_COMMENT_LENGTH) {
+    body = buildBody(matrix, matrix.rows.slice(0, limit), titleMax, false);
   }
   return body;
 }

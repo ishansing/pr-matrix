@@ -239,3 +239,59 @@ test("buildMatrix ranks conflicting ready PRs after mergeable/unknown and render
   const body = renderMatrixComment(matrix, { minPrs: 2, maxRows: 30 });
   assert.match(body, /ready \(conflict\)/);
 });
+
+test("renderMatrixComment omits details block when there are no clusters or omitted rows", () => {
+  const matrix = buildMatrix({
+    repo,
+    issueNumber: 14,
+    issueCreatedAt: "2026-12-01T00:00:00Z",
+    prs: [
+      makePr({
+        number: 1,
+        files: [{ filename: "src/a.ts", additions: 1, deletions: 0, patch: "+a" }],
+      }),
+      makePr({
+        number: 2,
+        files: [{ filename: "src/b.ts", additions: 1, deletions: 0, patch: "+b" }],
+      }),
+    ],
+  });
+  const body = renderMatrixComment(matrix, { minPrs: 2, maxRows: 30 });
+  assert.doesNotMatch(body, /<details>/);
+});
+
+test("renderMatrixComment renders collapsible details for clusters and omitted PRs", () => {
+  const prs = [
+    makePr({
+      number: 1,
+      files: [{ filename: "src/dup.ts", additions: 1, deletions: 0, patch: "+dup" }],
+    }),
+    makePr({
+      number: 2,
+      files: [{ filename: "src/dup.ts", additions: 1, deletions: 0, patch: "+dup" }],
+    }),
+    makePr({
+      number: 3,
+      files: [{ filename: "src/a.ts", additions: 1, deletions: 0, patch: "+a" }],
+    }),
+    makePr({
+      number: 4,
+      files: [{ filename: "src/b.ts", additions: 1, deletions: 0, patch: "+b" }],
+    }),
+  ];
+  const matrix = buildMatrix({
+    repo,
+    issueNumber: 13,
+    issueCreatedAt: "2026-12-01T00:00:00Z",
+    prs,
+  });
+
+  const body = renderMatrixComment(matrix, { minPrs: 2, maxRows: 2 });
+  assert.match(body, /<details>/);
+  assert.match(body, /<summary>Additional details<\/summary>/);
+  assert.match(body, /\*\*C1:\*\* #1, #2/);
+  assert.match(body, /Omitted PRs:/);
+  assert.match(body, /\[#3\]/);
+  assert.match(body, /\[#4\]/);
+  assert.match(body, /<\/details>/);
+});
