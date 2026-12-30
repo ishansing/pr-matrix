@@ -20,6 +20,6 @@ Recorded during `itp-research` (2026-12-29). High-impact product/stack decisions
 
 | ID | Question | Affected Phase |
 |---|---|---|
-| UNK-10 | In a GitHub App receiving `check_suite` (`completed`) with `pull_requests: []` for forked PRs, verify SHA-to-PR resolution (`GET /repos/{owner}/{repo}/commits/{sha}/pulls` vs cache). | `architecture` |
+| UNK-10 | In a GitHub App receiving `check_suite` (`completed`) with `pull_requests: []` for forked PRs, verify SHA-to-PR resolution (`GET /repos/{owner}/{repo}/commits/{sha}/pulls` vs cache). | Covered in `src/app/webhook.ts` (reuses `findOpenPrsByCommit` pagination via `head_sha` fallback; tested in `test/app/webhook.test.ts`) |
 | UNK-11 | Verify whether GraphQL `statusCheckRollup` requires explicit `statuses: read` alongside `checks: read` under fine-grained GitHub App / `GITHUB_TOKEN` permissions. | Resolved (live dogfood `52586768789` passed with `checks: read` + `statuses: read`) |
 | UNK-12 | Confirm `node:24` compatibility if targeting a GitHub Actions JavaScript action (note local Node is `v26.13.1`). | Resolved (live dogfood `52586768789` ran cleanly on Actions `node24`) |
