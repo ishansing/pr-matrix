@@ -245,21 +245,3 @@ function assignClustersFromPrepared(
   });
   return result;
 }
-
-export function computePairwiseSimilarity(
-  prs: Array<{ number: number; files: DiffFile[] }>,
-  extraIgnorePaths: string[] = [],
-): Map<number, NearestPeer | null> {
-  return computeSimilarityFromPrepared(prs.map((pr) => preparePr(pr, extraIgnorePaths)));
-}
-
-export function assignDuplicateClusters(
-  prs: Array<{ number: number; files: DiffFile[] }>,
-  threshold = DUPLICATE_CLUSTER_THRESHOLD,
-  extraIgnorePaths: string[] = [],
-): Map<number, string | null> {
-  return assignClustersFromPrepared(
-    prs.map((pr) => preparePr(pr, extraIgnorePaths)),
-    threshold,
-  );
-}

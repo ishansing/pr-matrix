@@ -173,17 +173,18 @@ test("resolves edited previousBody, workflow_run empty pull_requests fallback, a
   assert.deepEqual(gh.calls.findOpenPrsByCommit, ["forksha"]);
   assert.equal(wf.created, 1);
 
-  // edited body removing Fixes #99 while listing 15 issues caps at 10 but prioritizes #99
-  const manyFixes = Array.from({ length: 15 }, (_, i) => `Fixes #${i + 1}`).join(" ");
-  gh.prClosing.set(55, { body: manyFixes, issueNumbers: [] });
-  seedTwoPrs(gh, 99);
+  // edited body removing #12 from a 12-issue previousBody must still refresh #12
+  const prevTwelve = Array.from({ length: 12 }, (_, i) => `Fixes #${i + 1}`).join(" ");
+  const nextEleven = Array.from({ length: 11 }, (_, i) => `Fixes #${i + 1}`).join(" ");
+  gh.prClosing.set(55, { body: nextEleven, issueNumbers: [] });
+  seedTwoPrs(gh, 12);
   const capped = await runPrMatrix(
     config,
-    { kind: "pull_request", prNumber: 55, body: manyFixes, previousBody: "Fixes #99" },
+    { kind: "pull_request", prNumber: 55, body: nextEleven, previousBody: prevTwelve },
     gh,
   );
   assert.equal(capped.issuesProcessed, 10);
-  assert.equal(gh.comments.has(99), true); // unlinked issue #99 must NOT be dropped by cap
+  assert.equal(gh.comments.has(12), true);
   assert.ok(capped.warnings.some((w) => /cap/i.test(w)));
 });
 
@@ -197,6 +198,31 @@ test("skips a failing PR fetch without aborting healthy competing PRs", async ()
   assert.equal(res.created, 1);
   assert.ok(res.warnings.some((w) => /#999/.test(w)));
   assert.match(gh.comments.get(60)?.[0]?.body ?? "", /Competing PR Matrix \(2 open\)/);
+});
+
+test("does not overwrite existing matrix when PR fetch failures drop count below minPrs", async () => {
+  const gh = new FakeGitHubAdapter();
+  gh.issues.set(61, { issueCreatedAt: "2026-12-01T00:00:00Z", prNumbers: [10, 11] });
+  const existingBody = `${formatMarker(61)}\nvalid matrix`;
+  gh.comments.set(61, [{ id: 1, body: existingBody, authorLogin: "github-actions[bot]" }]);
+  // Neither PR #10 nor #11 exists in fake store -> both throw
+
+  const res = await runPrMatrix(config, { kind: "issue", issueNumber: 61 }, gh);
+  assert.equal(res.created, 0);
+  assert.equal(res.updated, 0);
+  assert.equal(gh.comments.get(61)?.[0]?.body, existingBody);
+  assert.ok(res.warnings.some((w) => /fetch error|skipping/i.test(w)));
+});
+
+test("skips POST when issue comments are truncated and no actor comment was found", async () => {
+  const gh = new FakeGitHubAdapter();
+  seedTwoPrs(gh, 62);
+  gh.commentsTruncated = true;
+
+  const res = await runPrMatrix(config, { kind: "issue", issueNumber: 62 }, gh);
+  assert.equal(res.created, 0);
+  assert.equal(res.updated, 0);
+  assert.ok(res.warnings.some((w) => /truncated|50 pages|skipping/i.test(w)));
 });
 
 test("skips ghost author lookup and degrades search errors to unavailable", async () => {

@@ -22,6 +22,7 @@ export class FakeGitHubAdapter implements GitHubPort {
 
   failUpdateIds = new Set<number>();
   failAuthorLookup = false;
+  commentsTruncated = false;
   nextCommentId = 1000;
 
   async getActorLogin(): Promise<string> {
@@ -79,8 +80,13 @@ export class FakeGitHubAdapter implements GitHubPort {
     return out;
   }
 
-  async listIssueComments(issueNumber: number): Promise<IssueComment[]> {
-    return [...(this.comments.get(issueNumber) ?? [])];
+  async listIssueComments(
+    issueNumber: number,
+  ): Promise<{ comments: IssueComment[]; truncated: boolean }> {
+    return {
+      comments: [...(this.comments.get(issueNumber) ?? [])],
+      truncated: this.commentsTruncated,
+    };
   }
 
   async createIssueComment(issueNumber: number, body: string): Promise<void> {

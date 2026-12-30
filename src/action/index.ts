@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { Octokit } from "octokit";
 import { authorizeAndParseEvent, parseActionInputs } from "../app/events.ts";
@@ -41,7 +41,7 @@ export async function main(env: Record<string, string | undefined> = process.env
   );
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : String(err);
     logError(message);

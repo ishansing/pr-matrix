@@ -107,7 +107,9 @@ async function resolveAffectedIssues(
   }
 
   const ordered = [
-    ...[...prioritized].sort((a, b) => a - b),
+    // Unlinked issues removed from `previousBody` go first so the cap never drops them.
+    ...[...prioritized].filter((n) => !issues.has(n)).sort((a, b) => a - b),
+    ...[...prioritized].filter((n) => issues.has(n)).sort((a, b) => a - b),
     ...[...issues].filter((n) => !prioritized.has(n)).sort((a, b) => a - b),
   ];
   if (ordered.length > MAX_AFFECTED_ISSUES_PER_EVENT) {
@@ -158,7 +160,7 @@ export async function runPrMatrix(
     const marker = formatMarker(issueNumber);
     const { issueCreatedAt, prNumbers } = await github.getIssueCompetingPrs(issueNumber);
     const uniquePrNumbers = [...new Set(prNumbers)].sort((a, b) => a - b);
-    const comments = await github.listIssueComments(issueNumber);
+    const { comments, truncated: commentsTruncated } = await github.listIssueComments(issueNumber);
     const actorComments = selectActorComments(
       comments,
       marker,
@@ -172,6 +174,7 @@ export async function runPrMatrix(
       continue;
     }
 
+    let fetchFailures = 0;
     const fetched = await mapWithConcurrency(
       uniquePrNumbers,
       MAX_PR_FETCH_CONCURRENCY,
@@ -188,6 +191,7 @@ export async function runPrMatrix(
           ]);
           return { raw, fileResult };
         } catch (err) {
+          fetchFailures++;
           const msg = err instanceof Error ? err.message : String(err);
           summary.warnings.push(
             `Skipping PR #${prNumber} on issue #${issueNumber} due to fetch error: ${msg}`,
@@ -197,6 +201,13 @@ export async function runPrMatrix(
       },
     );
     const snapshots = fetched.filter((item): item is NonNullable<typeof item> => item !== null);
+
+    if (fetchFailures > 0 && snapshots.length < effectiveMinPrs) {
+      summary.warnings.push(
+        `Skipping comment write for issue #${issueNumber}: ${fetchFailures} PR fetch error(s) dropped usable count to ${snapshots.length}`,
+      );
+      continue;
+    }
 
     const uniqueAuthors = [
       ...new Set(
@@ -246,6 +257,12 @@ export async function runPrMatrix(
     });
 
     if (actorComments.length === 0) {
+      if (commentsTruncated) {
+        summary.warnings.push(
+          `Issue #${issueNumber} comments truncated at 50 pages without finding actor comment; skipping POST to avoid duplicates`,
+        );
+        continue;
+      }
       await github.createIssueComment(issueNumber, body);
       summary.created++;
       continue;

@@ -25,7 +25,7 @@ export interface GitHubPort {
   getPullRequestSnapshot(prNumber: number): Promise<PullRequestRaw>;
   getPullRequestFiles(prNumber: number): Promise<{ files: DiffFile[]; truncated: boolean }>;
   getAuthorMergedPrCounts(logins: string[]): Promise<Map<string, MergedPrCount>>;
-  listIssueComments(issueNumber: number): Promise<IssueComment[]>;
+  listIssueComments(issueNumber: number): Promise<{ comments: IssueComment[]; truncated: boolean }>;
   createIssueComment(issueNumber: number, body: string): Promise<void>;
   updateIssueComment(commentId: number, body: string): Promise<void>;
 }

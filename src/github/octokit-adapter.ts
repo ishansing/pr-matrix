@@ -436,10 +436,9 @@ export class OctokitAdapter implements GitHubPort {
             `repo:${this.repo.owner}/${this.repo.repo} type:pr is:merged author:${batch[idx]}`;
         }
 
-        const resp = (await this.octokit.graphql(query, vars)) as Record<
-          string,
-          { issueCount?: unknown } | undefined
-        >;
+        const resp = (await this.withRateLimitRetry(() =>
+          this.octokit.graphql(query, vars),
+        )) as Record<string, { issueCount?: unknown } | undefined>;
 
         for (let idx = 0; idx < batch.length; idx++) {
           const login = batch[idx] ?? "";
@@ -455,7 +454,14 @@ export class OctokitAdapter implements GitHubPort {
             missing.push(login);
           }
         }
-      } catch {
+      } catch (err) {
+        if (parseRetryAfterMs(err, this.maxRetryDelayMs) !== null) {
+          // Avoid amplifying a GraphQL rate limit into a 10x REST /search/issues storm.
+          for (const login of batch) {
+            results.set(login, { kind: "unavailable" });
+          }
+          continue;
+        }
         missing.push(...batch);
       }
 
@@ -491,7 +497,9 @@ export class OctokitAdapter implements GitHubPort {
     }
   }
 
-  async listIssueComments(issueNumber: number): Promise<IssueComment[]> {
+  async listIssueComments(
+    issueNumber: number,
+  ): Promise<{ comments: IssueComment[]; truncated: boolean }> {
     const comments: IssueComment[] = [];
 
     for (let page = 1; page <= MAX_PAGES; page++) {
@@ -519,10 +527,12 @@ export class OctokitAdapter implements GitHubPort {
           authorLogin: typeof rec.user?.login === "string" ? rec.user.login : GHOST_LOGIN,
         });
       }
-      if (batch.length < PER_PAGE) break;
+      if (batch.length < PER_PAGE) {
+        return { comments, truncated: false };
+      }
     }
 
-    return comments;
+    return { comments, truncated: true };
   }
 
   async createIssueComment(issueNumber: number, body: string): Promise<void> {

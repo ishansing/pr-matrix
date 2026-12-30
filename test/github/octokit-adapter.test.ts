@@ -294,9 +294,87 @@ test("listIssueComments paginates and preserves author metadata", async () => {
   });
 
   const adapter = new OctokitAdapter(octokit, repo);
-  const comments = await adapter.listIssueComments(42);
+  const { comments, truncated } = await adapter.listIssueComments(42);
   assert.equal(comments.length, 101);
+  assert.equal(truncated, false);
   assert.equal(comments[100]?.authorLogin, "github-actions[bot]");
+});
+
+test("listIssueComments flags truncated at MAX_PAGES and paginateGraphql stops on duplicate cursor", async () => {
+  let commentPages = 0;
+  let gqlPages = 0;
+  const adapter = new OctokitAdapter(
+    createMockOctokit({
+      request: async () => {
+        commentPages++;
+        return {
+          data: Array.from({ length: 100 }, (_, i) => ({
+            id: commentPages * 100 + i,
+            body: "x",
+            user: { login: "alice" },
+          })),
+        };
+      },
+      graphql: async () => {
+        gqlPages++;
+        return {
+          repository: {
+            issue: {
+              createdAt: "2026-12-01T00:00:00Z",
+              closedByPullRequestsReferences: {
+                nodes: [{ number: 1 }],
+                pageInfo: { hasNextPage: true, endCursor: "stuck-cursor" },
+              },
+              timelineItems: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        };
+      },
+    }),
+    repo,
+  );
+
+  const res = await adapter.listIssueComments(42);
+  assert.equal(commentPages, 50);
+  assert.equal(res.truncated, true);
+
+  await adapter.getIssueCompetingPrs(42);
+  // 2 pages for closing PRs (page 1 -> "stuck-cursor", page 2 repeats "stuck-cursor" -> stop) + 1 page for cross-refs
+  assert.equal(gqlPages, 3);
+});
+
+test("getAuthorMergedPrCounts retries GraphQL 429 once and skips REST fan-out when still rate-limited", async () => {
+  let gqlCalls = 0;
+  let restCalls = 0;
+  const adapter = new OctokitAdapter(
+    createMockOctokit({
+      graphql: async () => {
+        gqlCalls++;
+        const err = new Error("Rate limited") as Error & {
+          status?: number;
+          response?: { headers?: Record<string, string> };
+        };
+        err.status = 429;
+        err.response = { headers: { "retry-after": "0" } };
+        throw err;
+      },
+      request: async () => {
+        restCalls++;
+        return { data: { total_count: 1, incomplete_results: false } };
+      },
+    }),
+    repo,
+    { maxRetryDelayMs: 5 },
+  );
+
+  const counts = await adapter.getAuthorMergedPrCounts(["alice", "bob"]);
+  assert.equal(gqlCalls, 2); // initial + 1 retry
+  assert.equal(restCalls, 0); // must NOT amplify into REST storm while rate-limited
+  assert.deepEqual(counts.get("alice"), { kind: "unavailable" });
+  assert.deepEqual(counts.get("bob"), { kind: "unavailable" });
 });
 
 test("getRepoConfig returns null for directories and rethrows 403", async () => {

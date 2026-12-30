@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  assignDuplicateClusters,
-  computePairwiseSimilarity,
-  isIgnoredFile,
-  isTestFile,
-} from "../../src/core/diff.ts";
+import { analyzeCompetingPrs, isIgnoredFile, isTestFile } from "../../src/core/diff.ts";
 
 test("isIgnoredFile filters lockfiles and generated assets", () => {
   assert.equal(isIgnoredFile("package-lock.json"), true);
@@ -33,7 +28,7 @@ test("isTestFile detects common test paths case-insensitively", () => {
 });
 
 test("identical normalized added/removed lines score 100% regardless of whitespace/context", () => {
-  const sim = computePairwiseSimilarity([
+  const { similarity: sim } = analyzeCompetingPrs([
     {
       number: 1,
       files: [
@@ -63,7 +58,7 @@ test("identical normalized added/removed lines score 100% regardless of whitespa
 });
 
 test("lockfile overlap alone scores 0% and identical lines in different files do not collide", () => {
-  const sim = computePairwiseSimilarity([
+  const { similarity: sim } = analyzeCompetingPrs([
     {
       number: 10,
       files: [
@@ -84,7 +79,7 @@ test("lockfile overlap alone scores 0% and identical lines in different files do
 });
 
 test("missing patch falls back to file-path Jaccard marked partial and tie-breaks by lower PR number", () => {
-  const sim = computePairwiseSimilarity([
+  const { similarity: sim } = analyzeCompetingPrs([
     {
       number: 30,
       files: [
@@ -107,14 +102,14 @@ test("missing patch falls back to file-path Jaccard marked partial and tie-break
 });
 
 test("single PR has null nearest peer", () => {
-  const sim = computePairwiseSimilarity([
+  const { similarity: sim } = analyzeCompetingPrs([
     { number: 5, files: [{ filename: "src/a.ts", additions: 1, deletions: 0, patch: "+a" }] },
   ]);
   assert.equal(sim.get(5), null);
 });
 
 test("computes asymmetric containment when small PR is a subset of large PR", () => {
-  const sim = computePairwiseSimilarity([
+  const { similarity: sim } = analyzeCompetingPrs([
     {
       number: 1,
       files: [{ filename: "src/a.ts", additions: 1, deletions: 0, patch: "+shared" }],
@@ -137,7 +132,7 @@ test("computes asymmetric containment when small PR is a subset of large PR", ()
 });
 
 test("assignDuplicateClusters groups exact >=80% pairs deterministically and ignores partial pairs", () => {
-  const clusters = assignDuplicateClusters([
+  const { clusters } = analyzeCompetingPrs([
     {
       number: 30,
       files: [{ filename: "src/a.ts", additions: 5, deletions: 0, patch: "+1\n+2\n+3\n+4\n+5" }],

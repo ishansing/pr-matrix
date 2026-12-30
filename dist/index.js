@@ -1353,7 +1353,7 @@ var require_light = __commonJS(function(exports, module) {
 });
 
 // src/action/index.ts
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 // node_modules/universal-user-agent/index.js
@@ -9189,7 +9189,8 @@ async function resolveAffectedIssues(config, trigger, github, warnings) {
     }
   }
   const ordered = [
-    ...[...prioritized].sort((a, b) => a - b),
+    ...[...prioritized].filter((n) => !issues.has(n)).sort((a, b) => a - b),
+    ...[...prioritized].filter((n) => issues.has(n)).sort((a, b) => a - b),
     ...[...issues].filter((n) => !prioritized.has(n)).sort((a, b) => a - b)
   ];
   if (ordered.length > MAX_AFFECTED_ISSUES_PER_EVENT) {
@@ -9231,12 +9232,13 @@ async function runPrMatrix(config, trigger, github) {
     const marker = formatMarker(issueNumber);
     const { issueCreatedAt, prNumbers } = await github.getIssueCompetingPrs(issueNumber);
     const uniquePrNumbers = [...new Set(prNumbers)].sort((a, b) => a - b);
-    const comments = await github.listIssueComments(issueNumber);
+    const { comments, truncated: commentsTruncated } = await github.listIssueComments(issueNumber);
     const actorComments = selectActorComments(comments, marker, actorLogin, issueNumber, summary.warnings);
     if (uniquePrNumbers.length < effectiveMinPrs && actorComments.length === 0) {
       summary.skippedBelowThreshold++;
       continue;
     }
+    let fetchFailures = 0;
     const fetched = await mapWithConcurrency(uniquePrNumbers, MAX_PR_FETCH_CONCURRENCY, async (prNumber) => {
       try {
         const [raw, fileResult] = await Promise.all([
@@ -9245,12 +9247,17 @@ async function runPrMatrix(config, trigger, github) {
         ]);
         return { raw, fileResult };
       } catch (err) {
+        fetchFailures++;
         const msg = err instanceof Error ? err.message : String(err);
         summary.warnings.push(`Skipping PR #${prNumber} on issue #${issueNumber} due to fetch error: ${msg}`);
         return null;
       }
     });
     const snapshots = fetched.filter((item) => item !== null);
+    if (fetchFailures > 0 && snapshots.length < effectiveMinPrs) {
+      summary.warnings.push(`Skipping comment write for issue #${issueNumber}: ${fetchFailures} PR fetch error(s) dropped usable count to ${snapshots.length}`);
+      continue;
+    }
     const uniqueAuthors = [
       ...new Set(snapshots.map((s) => s.raw.authorLogin).filter((login) => login.length > 0 && login.toLowerCase() !== GHOST_LOGIN))
     ];
@@ -9284,6 +9291,10 @@ async function runPrMatrix(config, trigger, github) {
       maxRows: effectiveMaxRows
     });
     if (actorComments.length === 0) {
+      if (commentsTruncated) {
+        summary.warnings.push(`Issue #${issueNumber} comments truncated at 50 pages without finding actor comment; skipping POST to avoid duplicates`);
+        continue;
+      }
       await github.createIssueComment(issueNumber, body);
       summary.created++;
       continue;
@@ -9717,7 +9728,7 @@ ${fields}
         for (let idx = 0;idx < batch.length; idx++) {
           vars[`q${idx}`] = `repo:${this.repo.owner}/${this.repo.repo} type:pr is:merged author:${batch[idx]}`;
         }
-        const resp = await this.octokit.graphql(query, vars);
+        const resp = await this.withRateLimitRetry(() => this.octokit.graphql(query, vars));
         for (let idx = 0;idx < batch.length; idx++) {
           const login = batch[idx] ?? "";
           const count = resp?.[`u${idx}`]?.issueCount;
@@ -9727,7 +9738,13 @@ ${fields}
             missing.push(login);
           }
         }
-      } catch {
+      } catch (err) {
+        if (parseRetryAfterMs(err, this.maxRetryDelayMs) !== null) {
+          for (const login of batch) {
+            results.set(login, { kind: "unavailable" });
+          }
+          continue;
+        }
         missing.push(...batch);
       }
       for (const login of missing) {
@@ -9780,10 +9797,11 @@ ${fields}
           authorLogin: typeof rec.user?.login === "string" ? rec.user.login : GHOST_LOGIN
         });
       }
-      if (batch.length < PER_PAGE)
-        break;
+      if (batch.length < PER_PAGE) {
+        return { comments, truncated: false };
+      }
     }
-    return comments;
+    return { comments, truncated: true };
   }
   async createIssueComment(issueNumber, body) {
     await this.octokit.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", {
@@ -9831,7 +9849,7 @@ async function main(env = process.env) {
   }
   console.log(`pr-matrix: issues=${summary.issuesProcessed} created=${summary.created} updated=${summary.updated} unchanged=${summary.unchanged} skipped=${summary.skippedBelowThreshold}`);
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
     logError(message);
