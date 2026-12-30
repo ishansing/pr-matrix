@@ -8393,9 +8393,12 @@ function matchesGlob(rawPath, rawPattern) {
     if (pattern[i] === "*" && pattern[i + 1] === "*") {
       while (pattern[i + 1] === "*")
         i++;
-      if (pattern[i + 1] === "/")
+      if (pattern[i + 1] === "/") {
         i++;
-      tokens.push({ kind: "globstar" });
+        tokens.push({ kind: "globstarDir" });
+      } else {
+        tokens.push({ kind: "globstar" });
+      }
     } else if (pattern[i] === "*") {
       tokens.push({ kind: "star" });
     } else {
@@ -8404,11 +8407,15 @@ function matchesGlob(rawPath, rawPattern) {
   }
   const m = tokens.length;
   let prev = new Array(m + 1).fill(false);
+  const dirOpen = new Array(m + 1).fill(false);
   prev[0] = true;
   for (let j = 1;j <= m; j++) {
     const tok = tokens[j - 1];
-    if (tok && (tok.kind === "star" || tok.kind === "globstar")) {
+    if (tok && (tok.kind === "star" || tok.kind === "globstar" || tok.kind === "globstarDir")) {
       prev[j] = prev[j - 1] ?? false;
+      if (tok.kind === "globstarDir" && prev[j - 1]) {
+        dirOpen[j] = true;
+      }
     }
   }
   for (let i = 0;i < path.length; i++) {
@@ -8420,6 +8427,11 @@ function matchesGlob(rawPath, rawPattern) {
         continue;
       if (tok.kind === "globstar") {
         curr[j] = (curr[j - 1] ?? false) || (prev[j] ?? false);
+      } else if (tok.kind === "globstarDir") {
+        if (curr[j - 1]) {
+          dirOpen[j] = true;
+        }
+        curr[j] = (curr[j - 1] ?? false) || ch === "/" && (dirOpen[j] ?? false);
       } else if (tok.kind === "star") {
         curr[j] = (curr[j - 1] ?? false) || ch !== "/" && (prev[j] ?? false);
       } else if (tok.ch === ch) {

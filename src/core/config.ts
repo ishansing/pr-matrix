@@ -4,19 +4,23 @@ const MAX_CONFIG_BYTES = 16_384;
 const MAX_PATTERNS = 50;
 const MAX_PATTERN_LENGTH = 128;
 
-// Exact O(n*m) DP wildcard matcher supporting `*` (non-`/`) and `**` (any chars, zero regex backtracking).
+// Exact O(n*m) DP wildcard matcher supporting `*` (non-`/`), `**` (any chars), and `**/` (directory boundary).
 export function matchesGlob(rawPath: string, rawPattern: string): boolean {
   const path = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
   const pattern = rawPattern.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
 
-  type Token = { kind: "lit"; ch: string } | { kind: "star" } | { kind: "globstar" };
+  type Token =
+    { kind: "lit"; ch: string } | { kind: "star" } | { kind: "globstar" } | { kind: "globstarDir" };
   const tokens: Token[] = [];
   for (let i = 0; i < pattern.length; i++) {
     if (pattern[i] === "*" && pattern[i + 1] === "*") {
-      // Collapse adjacent `**` / `**/` so `**/*.pb.go` matches zero or more directories.
       while (pattern[i + 1] === "*") i++;
-      if (pattern[i + 1] === "/") i++;
-      tokens.push({ kind: "globstar" });
+      if (pattern[i + 1] === "/") {
+        i++;
+        tokens.push({ kind: "globstarDir" });
+      } else {
+        tokens.push({ kind: "globstar" });
+      }
     } else if (pattern[i] === "*") {
       tokens.push({ kind: "star" });
     } else {
@@ -26,11 +30,16 @@ export function matchesGlob(rawPath: string, rawPattern: string): boolean {
 
   const m = tokens.length;
   let prev = new Array<boolean>(m + 1).fill(false);
+  // Tracks whether tokens[0..j-2] matched some prefix ending before the current index (for `**/`).
+  const dirOpen = new Array<boolean>(m + 1).fill(false);
   prev[0] = true;
   for (let j = 1; j <= m; j++) {
     const tok = tokens[j - 1];
-    if (tok && (tok.kind === "star" || tok.kind === "globstar")) {
+    if (tok && (tok.kind === "star" || tok.kind === "globstar" || tok.kind === "globstarDir")) {
       prev[j] = prev[j - 1] ?? false;
+      if (tok.kind === "globstarDir" && prev[j - 1]) {
+        dirOpen[j] = true;
+      }
     }
   }
 
@@ -42,6 +51,12 @@ export function matchesGlob(rawPath: string, rawPattern: string): boolean {
       if (!tok) continue;
       if (tok.kind === "globstar") {
         curr[j] = (curr[j - 1] ?? false) || (prev[j] ?? false);
+      } else if (tok.kind === "globstarDir") {
+        if (curr[j - 1]) {
+          dirOpen[j] = true;
+        }
+        // Match zero directories (curr[j - 1]) or end right after a `/` once opened.
+        curr[j] = (curr[j - 1] ?? false) || (ch === "/" && (dirOpen[j] ?? false));
       } else if (tok.kind === "star") {
         curr[j] = (curr[j - 1] ?? false) || (ch !== "/" && (prev[j] ?? false));
       } else if (tok.ch === ch) {

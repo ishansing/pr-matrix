@@ -10,6 +10,13 @@ test("matchesGlob handles *, **, and regex metacharacters safely", () => {
   assert.equal(matchesGlob("src/generated/types.ts", "src/generated/**"), true);
   assert.equal(matchesGlob("src/file(1)+v2.ts", "src/file(1)+v2.ts"), true);
   assert.equal(matchesGlob("src/other.ts", "src/generated/**"), false);
+  // Directory boundary for `**/` must not match partial prefix/suffix names
+  assert.equal(matchesGlob("pkg/api.pb.go", "pkg/**/*.pb.go"), true);
+  assert.equal(matchesGlob("pkg/a/b/api.pb.go", "pkg/**/*.pb.go"), true);
+  assert.equal(matchesGlob("pkgx/api.pb.go", "pkg/**/*.pb.go"), false);
+  assert.equal(matchesGlob("barfoo.ts", "**/foo.ts"), false);
+  assert.equal(matchesGlob("a/barfoo.ts", "**/foo.ts"), false);
+  assert.equal(matchesGlob("foo.ts", "**/foo.ts"), true);
   // Pathological pattern must terminate cleanly with zero ReDoS
   assert.equal(matchesGlob("a".repeat(200), "**/**/**/**/**b"), false);
 });
