@@ -322,3 +322,55 @@ test("getRepoConfig decodes default-branch base64 JSON and returns null on 404",
   const adapter404 = new OctokitAdapter(octokit404, repo);
   assert.equal(await adapter404.getRepoConfig(), null);
 });
+
+test("getAuthorMergedPrCounts batches via parameterized GraphQL aliases and chunks at 10", async () => {
+  const gqlCalls: Array<{ query: string; vars: Record<string, unknown> }> = [];
+  const restCalls: string[] = [];
+  const octokit = createMockOctokit({
+    graphql: async (query, vars) => {
+      gqlCalls.push({ query, vars: vars ?? {} });
+      const out: Record<string, { issueCount: number }> = {};
+      for (const [key, val] of Object.entries(vars ?? {})) {
+        const idx = key.slice(1);
+        const isBig = String(val).includes("author:big");
+        out[`u${idx}`] = { issueCount: isBig ? 1200 : Number(idx) + 1 };
+      }
+      return out;
+    },
+    request: async (route) => {
+      restCalls.push(route);
+      return { data: { total_count: 0, incomplete_results: false } };
+    },
+  });
+
+  const adapter = new OctokitAdapter(octokit, repo);
+  const logins = [
+    ...Array.from({ length: 10 }, (_, i) => `user${i}`),
+    "dependabot[bot]",
+    "big",
+    "ghost",
+  ];
+  const counts = await adapter.getAuthorMergedPrCounts(logins);
+
+  assert.equal(gqlCalls.length, 2); // 10 + 2 (ghost skipped)
+  assert.equal(restCalls.length, 0);
+  // Ensure logins are passed as variables, never interpolated into the query string
+  assert.equal(gqlCalls[1]?.query.includes("dependabot[bot]"), false);
+  assert.equal(gqlCalls[1]?.vars.q0, "repo:acme/widgets type:pr is:merged author:dependabot[bot]");
+  assert.deepEqual(counts.get("user0"), { kind: "exact", count: 1 });
+  assert.deepEqual(counts.get("dependabot[bot]"), { kind: "exact", count: 1 });
+  assert.deepEqual(counts.get("big"), { kind: "capped", count: 1000 });
+  assert.deepEqual(counts.get("ghost"), { kind: "unavailable" });
+});
+
+test("getAuthorMergedPrCounts falls back to REST when GraphQL fails", async () => {
+  const octokit = createMockOctokit({
+    graphql: async () => {
+      throw new Error("GraphQL unavailable");
+    },
+    request: async () => ({ data: { total_count: 9, incomplete_results: false } }),
+  });
+  const adapter = new OctokitAdapter(octokit, repo);
+  const counts = await adapter.getAuthorMergedPrCounts(["alice"]);
+  assert.deepEqual(counts.get("alice"), { kind: "exact", count: 9 });
+});

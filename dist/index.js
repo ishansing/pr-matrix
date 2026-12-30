@@ -9347,6 +9347,7 @@ var PR_SNAPSHOT_QUERY = `
 var MAX_PR_FILES = 3000;
 var PER_PAGE = 100;
 var SEARCH_RESULT_CAP = 1000;
+var GRAPHQL_SEARCH_BATCH_SIZE = 10;
 var DEFAULT_MAX_RETRY_DELAY_MS = 1e4;
 function parseRetryAfterMs(err, maxDelayMs) {
   if (typeof err !== "object" || err === null)
@@ -9627,13 +9628,45 @@ class OctokitAdapter {
   async getAuthorMergedPrCounts(logins) {
     const unique = [...new Set(logins)];
     const results = new Map;
+    const searchable = [];
     for (const login of unique) {
       if (!login || login.toLowerCase() === "ghost") {
         results.set(login, { kind: "unavailable" });
-        continue;
+      } else {
+        searchable.push(login);
       }
-      const q = `repo:${this.repo.owner}/${this.repo.repo} type:pr is:merged author:${login}`;
-      results.set(login, await this.queryMergedCountWithRetry(q));
+    }
+    for (let i = 0;i < searchable.length; i += GRAPHQL_SEARCH_BATCH_SIZE) {
+      const batch = searchable.slice(i, i + GRAPHQL_SEARCH_BATCH_SIZE);
+      const missing = [];
+      try {
+        const varDefs = batch.map((_, idx) => `$q${idx}: String!`).join(", ");
+        const fields = batch.map((_, idx) => `u${idx}: search(type: ISSUE, query: $q${idx}) { issueCount }`).join(`
+`);
+        const query = `query AuthorMergedCounts(${varDefs}) {
+${fields}
+}`;
+        const vars = {};
+        for (let idx = 0;idx < batch.length; idx++) {
+          vars[`q${idx}`] = `repo:${this.repo.owner}/${this.repo.repo} type:pr is:merged author:${batch[idx]}`;
+        }
+        const resp = await this.octokit.graphql(query, vars);
+        for (let idx = 0;idx < batch.length; idx++) {
+          const login = batch[idx] ?? "";
+          const count = resp?.[`u${idx}`]?.issueCount;
+          if (typeof count === "number" && Number.isFinite(count) && count >= 0) {
+            results.set(login, count >= SEARCH_RESULT_CAP ? { kind: "capped", count: SEARCH_RESULT_CAP } : { kind: "exact", count });
+          } else {
+            missing.push(login);
+          }
+        }
+      } catch {
+        missing.push(...batch);
+      }
+      for (const login of missing) {
+        const q = `repo:${this.repo.owner}/${this.repo.repo} type:pr is:merged author:${login}`;
+        results.set(login, await this.queryMergedCountWithRetry(q));
+      }
     }
     return results;
   }
