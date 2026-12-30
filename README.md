@@ -141,3 +141,5 @@ bun test
 - [Specification](docs/product/spec.md), [Acceptance Criteria](docs/product/acceptance-criteria.md), & [Roadmap](docs/product/roadmap.md)
 - [Architecture](docs/architecture/architecture.md), [ADRs](docs/architecture/ADR/), & [Threat Model](docs/architecture/pr-matrix-threat-model.md)
 - [Research](docs/product/research.md) & [Decisions](docs/product/decisions.md)
+
+<!-- v0.2 dogfood shared line -->
