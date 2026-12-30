@@ -115,6 +115,7 @@ export function authorizeAndParseEvent(
     return { kind: "issue", issueNumber };
   }
 
+  // `pull_request` is used by the GitHub App webhook adapter (src/app/webhook.ts); public-fork Actions use `pull_request_target`.
   if (eventName === "pull_request_target" || eventName === "pull_request") {
     if (!HANDLED_PR_ACTIONS.has(action)) return null;
     const pr = asRecord(data.pull_request);

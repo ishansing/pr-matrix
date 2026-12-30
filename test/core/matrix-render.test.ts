@@ -260,6 +260,36 @@ test("renderMatrixComment omits details block when there are no clusters or omit
   assert.doesNotMatch(body, /<details>/);
 });
 
+test("renderMatrixComment includes CN footnote when clusters exist only in omitted rows", () => {
+  const prs = [
+    makePr({
+      number: 1,
+      files: [{ filename: "src/a.ts", additions: 1, deletions: 0, patch: "+a" }],
+    }),
+    makePr({
+      number: 2,
+      files: [{ filename: "src/b.ts", additions: 1, deletions: 0, patch: "+b" }],
+    }),
+    makePr({
+      number: 3,
+      files: [{ filename: "src/dup.ts", additions: 1, deletions: 0, patch: "+dup" }],
+    }),
+    makePr({
+      number: 4,
+      files: [{ filename: "src/dup.ts", additions: 1, deletions: 0, patch: "+dup" }],
+    }),
+  ];
+  const matrix = buildMatrix({
+    repo,
+    issueNumber: 15,
+    issueCreatedAt: "2026-12-01T00:00:00Z",
+    prs,
+  });
+  const body = renderMatrixComment(matrix, { minPrs: 2, maxRows: 2 });
+  assert.match(body, /\*\*C1:\*\* #3, #4/);
+  assert.match(body, /`CN` Near-duplicate cluster/);
+});
+
 test("renderMatrixComment renders collapsible details for clusters and omitted PRs", () => {
   const prs = [
     makePr({

@@ -1,13 +1,14 @@
 import { extractClosingIssueNumbers } from "../core/keywords.ts";
-import type {
-  CheckItem,
-  DiffFile,
-  MergeableState,
-  MergedPrCount,
-  PullRequestRaw,
-  RepoRef,
+import {
+  type CheckItem,
+  type DiffFile,
+  GHOST_LOGIN,
+  type MergeableState,
+  type MergedPrCount,
+  type PullRequestRaw,
+  type RepoRef,
 } from "../core/types.ts";
-import type { GitHubPort, IssueComment } from "./port.ts";
+import { type GitHubPort, getHttpStatus, type IssueComment } from "./port.ts";
 import {
   ISSUE_CLOSING_PRS_QUERY,
   ISSUE_CROSS_REFS_QUERY,
@@ -30,6 +31,7 @@ export interface OctokitAdapterOptions {
 }
 
 const MAX_PR_FILES = 3000;
+const MAX_PAGES = 50;
 const PER_PAGE = 100;
 const SEARCH_RESULT_CAP = 1000;
 const GRAPHQL_SEARCH_BATCH_SIZE = 10;
@@ -41,8 +43,7 @@ interface PageInfo {
 }
 
 function parseRetryAfterMs(err: unknown, maxDelayMs: number): number | null {
-  if (typeof err !== "object" || err === null) return null;
-  const status = (err as { status?: unknown }).status;
+  const status = getHttpStatus(err);
   if (status !== 403 && status !== 429) return null;
   const headers = (err as { response?: { headers?: Record<string, unknown> } }).response?.headers;
   const raw = headers?.["retry-after"];
@@ -77,6 +78,38 @@ export class OctokitAdapter implements GitHubPort {
     this.maxRetryDelayMs = opts.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
   }
 
+  private async withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        const delayMs = attempt === 0 ? parseRetryAfterMs(err, this.maxRetryDelayMs) : null;
+        if (delayMs !== null) {
+          await sleep(delayMs);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error("Unexpected retry exit");
+  }
+
+  private async paginateGraphql<T>(
+    query: string,
+    vars: Record<string, unknown>,
+    visit: (resp: T) => PageInfo | undefined,
+  ): Promise<void> {
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const resp = (await this.withRateLimitRetry(() =>
+        this.octokit.graphql(query, { ...vars, cursor }),
+      )) as T;
+      const pageInfo = visit(resp);
+      if (!pageInfo?.hasNextPage || !pageInfo.endCursor || pageInfo.endCursor === cursor) break;
+      cursor = pageInfo.endCursor;
+    }
+  }
+
   async getActorLogin(): Promise<string> {
     if (this.cachedActorLogin !== null) return this.cachedActorLogin;
     try {
@@ -87,9 +120,7 @@ export class OctokitAdapter implements GitHubPort {
         return login;
       }
     } catch (err) {
-      const status =
-        typeof err === "object" && err !== null ? (err as { status?: unknown }).status : null;
-      if (status !== 403) throw err;
+      if (getHttpStatus(err) !== 403) throw err;
     }
     this.cachedActorLogin = "github-actions[bot]";
     return this.cachedActorLogin;
@@ -108,9 +139,7 @@ export class OctokitAdapter implements GitHubPort {
       if (typeof data.content !== "string") return null;
       return Buffer.from(data.content, "base64").toString("utf8");
     } catch (err) {
-      const status =
-        typeof err === "object" && err !== null ? (err as { status?: unknown }).status : null;
-      if (status === 404) return null;
+      if (getHttpStatus(err) === 404) return null;
       throw err;
     }
   }
@@ -119,60 +148,49 @@ export class OctokitAdapter implements GitHubPort {
     const currentRepo = `${this.repo.owner}/${this.repo.repo}`.toLowerCase();
     const issueNumbers = new Set<number>();
     let body = "";
-    let cursor: string | null = null;
 
-    while (true) {
-      const resp = (await this.octokit.graphql(PR_CLOSING_ISSUES_QUERY, {
-        owner: this.repo.owner,
-        repo: this.repo.repo,
-        number: prNumber,
-        cursor,
-      })) as {
-        repository?: {
-          pullRequest?: {
-            body?: string | null;
-            closingIssuesReferences?: {
-              nodes?: Array<{ number?: number; repository?: { nameWithOwner?: string } } | null>;
-              pageInfo?: PageInfo;
-            };
-          } | null;
-        };
+    await this.paginateGraphql<{
+      repository?: {
+        pullRequest?: {
+          body?: string | null;
+          closingIssuesReferences?: {
+            nodes?: Array<{ number?: number; repository?: { nameWithOwner?: string } } | null>;
+            pageInfo?: PageInfo;
+          };
+        } | null;
       };
-
-      const pr = resp.repository?.pullRequest;
-      if (!pr) break;
-      if (!body && typeof pr.body === "string") body = pr.body;
-
-      const conn = pr.closingIssuesReferences;
-      for (const node of conn?.nodes ?? []) {
-        const refRepo = node?.repository?.nameWithOwner?.toLowerCase();
-        if (refRepo && refRepo !== currentRepo) continue;
-        if (typeof node?.number === "number" && node.number > 0) {
-          issueNumbers.add(node.number);
+    }>(
+      PR_CLOSING_ISSUES_QUERY,
+      { owner: this.repo.owner, repo: this.repo.repo, number: prNumber },
+      (resp) => {
+        const pr = resp.repository?.pullRequest;
+        if (!pr) return undefined;
+        if (!body && typeof pr.body === "string") body = pr.body;
+        for (const node of pr.closingIssuesReferences?.nodes ?? []) {
+          const refRepo = node?.repository?.nameWithOwner?.toLowerCase();
+          if (refRepo && refRepo !== currentRepo) continue;
+          if (typeof node?.number === "number" && node.number > 0) {
+            issueNumbers.add(node.number);
+          }
         }
-      }
-
-      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
-      cursor = conn.pageInfo.endCursor;
-    }
+        return pr.closingIssuesReferences?.pageInfo;
+      },
+    );
 
     return { body, issueNumbers: [...issueNumbers].sort((a, b) => a - b) };
   }
 
   async findOpenPrsByCommit(sha: string): Promise<number[]> {
     const open = new Set<number>();
-    let page = 1;
-
-    while (true) {
-      const resp = await this.octokit.request(
-        "GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls",
-        {
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const resp = await this.withRateLimitRetry(() =>
+        this.octokit.request("GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls", {
           owner: this.repo.owner,
           repo: this.repo.repo,
           commit_sha: sha,
           per_page: PER_PAGE,
           page,
-        },
+        }),
       );
       const rows = Array.isArray(resp.data) ? resp.data : [];
       for (const row of rows) {
@@ -186,7 +204,6 @@ export class OctokitAdapter implements GitHubPort {
         }
       }
       if (rows.length < PER_PAGE) break;
-      page++;
     }
 
     return [...open].sort((a, b) => a - b);
@@ -197,84 +214,70 @@ export class OctokitAdapter implements GitHubPort {
   ): Promise<{ issueCreatedAt: string; prNumbers: number[] }> {
     const prNumbers = new Set<number>();
     let issueCreatedAt = "";
-    let cursor: string | null = null;
 
-    while (true) {
-      const resp = (await this.octokit.graphql(ISSUE_CLOSING_PRS_QUERY, {
-        owner: this.repo.owner,
-        repo: this.repo.repo,
-        number: issueNumber,
-        cursor,
-      })) as {
-        repository?: {
-          issue?: {
-            createdAt?: string;
-            closedByPullRequestsReferences?: {
-              nodes?: Array<{ number?: number } | null>;
-              pageInfo?: PageInfo;
-            };
-          } | null;
-        };
+    await this.paginateGraphql<{
+      repository?: {
+        issue?: {
+          createdAt?: string;
+          closedByPullRequestsReferences?: {
+            nodes?: Array<{ number?: number } | null>;
+            pageInfo?: PageInfo;
+          };
+        } | null;
       };
-
-      const issue = resp.repository?.issue;
-      if (!issue) break;
-      if (!issueCreatedAt && typeof issue.createdAt === "string") {
-        issueCreatedAt = issue.createdAt;
-      }
-
-      const conn = issue.closedByPullRequestsReferences;
-      for (const node of conn?.nodes ?? []) {
-        if (typeof node?.number === "number" && node.number > 0) {
-          prNumbers.add(node.number);
+    }>(
+      ISSUE_CLOSING_PRS_QUERY,
+      { owner: this.repo.owner, repo: this.repo.repo, number: issueNumber },
+      (resp) => {
+        const issue = resp.repository?.issue;
+        if (!issue) return undefined;
+        if (!issueCreatedAt && typeof issue.createdAt === "string") {
+          issueCreatedAt = issue.createdAt;
         }
-      }
+        for (const node of issue.closedByPullRequestsReferences?.nodes ?? []) {
+          if (typeof node?.number === "number" && node.number > 0) {
+            prNumbers.add(node.number);
+          }
+        }
+        return issue.closedByPullRequestsReferences?.pageInfo;
+      },
+    );
 
-      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
-      cursor = conn.pageInfo.endCursor;
-    }
-
-    cursor = null;
-    while (true) {
-      const resp = (await this.octokit.graphql(ISSUE_CROSS_REFS_QUERY, {
-        owner: this.repo.owner,
-        repo: this.repo.repo,
-        number: issueNumber,
-        cursor,
-      })) as {
-        repository?: {
-          issue?: {
-            timelineItems?: {
-              nodes?: Array<{
-                isCrossRepository?: boolean;
-                source?: {
-                  __typename?: string;
-                  number?: number;
-                  state?: string;
-                  body?: string | null;
-                } | null;
-              } | null>;
-              pageInfo?: PageInfo;
-            };
-          } | null;
-        };
+    await this.paginateGraphql<{
+      repository?: {
+        issue?: {
+          timelineItems?: {
+            nodes?: Array<{
+              isCrossRepository?: boolean;
+              source?: {
+                __typename?: string;
+                number?: number;
+                state?: string;
+                body?: string | null;
+              } | null;
+            } | null>;
+            pageInfo?: PageInfo;
+          };
+        } | null;
       };
-
-      const conn = resp.repository?.issue?.timelineItems;
-      for (const node of conn?.nodes ?? []) {
-        if (!node || node.isCrossRepository) continue;
-        const src = node.source;
-        if (src?.__typename !== "PullRequest" || src.state !== "OPEN") continue;
-        if (typeof src.number !== "number" || src.number <= 0) continue;
-        const body = typeof src.body === "string" ? src.body : "";
-        if (extractClosingIssueNumbers(body, this.repo).includes(issueNumber)) {
-          prNumbers.add(src.number);
+    }>(
+      ISSUE_CROSS_REFS_QUERY,
+      { owner: this.repo.owner, repo: this.repo.repo, number: issueNumber },
+      (resp) => {
+        const conn = resp.repository?.issue?.timelineItems;
+        for (const node of conn?.nodes ?? []) {
+          if (!node || node.isCrossRepository) continue;
+          const src = node.source;
+          if (src?.__typename !== "PullRequest" || src.state !== "OPEN") continue;
+          if (typeof src.number !== "number" || src.number <= 0) continue;
+          const body = typeof src.body === "string" ? src.body : "";
+          if (extractClosingIssueNumbers(body, this.repo).includes(issueNumber)) {
+            prNumbers.add(src.number);
+          }
         }
-      }
-
-      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
-      cursor = conn.pageInfo.endCursor;
-    }
+        return conn?.pageInfo;
+      },
+    );
 
     return {
       issueCreatedAt,
@@ -285,105 +288,95 @@ export class OctokitAdapter implements GitHubPort {
   async getPullRequestSnapshot(prNumber: number): Promise<PullRequestRaw> {
     const checks: CheckItem[] = [];
     let metadata: Omit<PullRequestRaw, "checks"> | null = null;
-    let cursor: string | null = null;
 
-    while (true) {
-      const resp = (await this.octokit.graphql(PR_SNAPSHOT_QUERY, {
-        owner: this.repo.owner,
-        repo: this.repo.repo,
-        number: prNumber,
-        cursor,
-      })) as {
-        repository?: {
-          pullRequest?: {
-            number: number;
-            title: string;
-            url: string;
-            isDraft: boolean;
-            mergeable?: string | null;
-            headRefOid: string;
-            createdAt: string;
-            author?: { login?: string } | null;
-            commits?: {
-              nodes?: Array<{
-                commit?: {
-                  statusCheckRollup?: {
-                    contexts?: {
-                      nodes?: Array<{
-                        __typename?: string;
-                        status?: string | null;
-                        conclusion?: string | null;
-                        state?: string | null;
-                      } | null>;
-                      pageInfo?: PageInfo;
-                    };
-                  } | null;
-                };
-              } | null>;
-            };
-          } | null;
-        };
+    await this.paginateGraphql<{
+      repository?: {
+        pullRequest?: {
+          number: number;
+          title: string;
+          url: string;
+          isDraft: boolean;
+          mergeable?: string | null;
+          headRefOid: string;
+          createdAt: string;
+          author?: { login?: string } | null;
+          commits?: {
+            nodes?: Array<{
+              commit?: {
+                statusCheckRollup?: {
+                  contexts?: {
+                    nodes?: Array<{
+                      __typename?: string;
+                      status?: string | null;
+                      conclusion?: string | null;
+                      state?: string | null;
+                    } | null>;
+                    pageInfo?: PageInfo;
+                  };
+                } | null;
+              };
+            } | null>;
+          };
+        } | null;
       };
-
-      const pr = resp.repository?.pullRequest;
-      if (!pr) {
-        throw new Error(`Pull request #${prNumber} not found`);
-      }
-
-      if (metadata === null) {
-        metadata = {
-          number: pr.number,
-          title: pr.title,
-          url: pr.url,
-          authorLogin: pr.author?.login ?? "ghost",
-          isDraft: pr.isDraft,
-          mergeable: mapMergeableState(pr.mergeable),
-          headSha: pr.headRefOid,
-          createdAt: pr.createdAt,
-        };
-      }
-
-      const conn = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
-      for (const ctx of conn?.nodes ?? []) {
-        if (ctx?.__typename === "CheckRun") {
-          checks.push({
-            kind: "check_run",
-            status: ctx.status ?? null,
-            conclusion: ctx.conclusion ?? null,
-          });
-        } else if (ctx?.__typename === "StatusContext") {
-          checks.push({
-            kind: "status_context",
-            state: ctx.state ?? null,
-          });
+    }>(
+      PR_SNAPSHOT_QUERY,
+      { owner: this.repo.owner, repo: this.repo.repo, number: prNumber },
+      (resp) => {
+        const pr = resp.repository?.pullRequest;
+        if (!pr) {
+          throw new Error(`Pull request #${prNumber} not found`);
         }
-      }
-
-      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
-      cursor = conn.pageInfo.endCursor;
-    }
+        if (metadata === null) {
+          metadata = {
+            number: pr.number,
+            title: pr.title,
+            url: pr.url,
+            authorLogin: pr.author?.login ?? GHOST_LOGIN,
+            isDraft: pr.isDraft,
+            mergeable: mapMergeableState(pr.mergeable),
+            headSha: pr.headRefOid,
+            createdAt: pr.createdAt,
+          };
+        }
+        const conn = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+        for (const ctx of conn?.nodes ?? []) {
+          if (ctx?.__typename === "CheckRun") {
+            checks.push({
+              kind: "check_run",
+              status: ctx.status ?? null,
+              conclusion: ctx.conclusion ?? null,
+            });
+          } else if (ctx?.__typename === "StatusContext") {
+            checks.push({
+              kind: "status_context",
+              state: ctx.state ?? null,
+            });
+          }
+        }
+        return conn?.pageInfo;
+      },
+    );
 
     if (metadata === null) {
       throw new Error(`Pull request #${prNumber} not found`);
     }
 
-    return { ...metadata, checks };
+    return { ...(metadata as Omit<PullRequestRaw, "checks">), checks };
   }
 
   async getPullRequestFiles(prNumber: number): Promise<{ files: DiffFile[]; truncated: boolean }> {
     const files: DiffFile[] = [];
-    let page = 1;
 
-    while (files.length < MAX_PR_FILES) {
-      const resp = await this.octokit.request(
-        "GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
-        {
+    for (let page = 1; page <= MAX_PAGES && files.length < MAX_PR_FILES; page++) {
+      const resp = await this.withRateLimitRetry(() =>
+        this.octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}/files", {
           owner: this.repo.owner,
           repo: this.repo.repo,
           pull_number: prNumber,
           per_page: PER_PAGE,
           page,
-        },
+        }),
       );
 
       const batch = Array.isArray(resp.data) ? resp.data : [];
@@ -408,7 +401,6 @@ export class OctokitAdapter implements GitHubPort {
       if (batch.length < PER_PAGE) {
         return { files, truncated: false };
       }
-      page++;
     }
 
     return { files, truncated: true };
@@ -420,7 +412,7 @@ export class OctokitAdapter implements GitHubPort {
     const searchable: string[] = [];
 
     for (const login of unique) {
-      if (!login || login.toLowerCase() === "ghost") {
+      if (!login || login.toLowerCase() === GHOST_LOGIN) {
         results.set(login, { kind: "unavailable" });
       } else {
         searchable.push(login);
@@ -431,6 +423,7 @@ export class OctokitAdapter implements GitHubPort {
       const batch = searchable.slice(i, i + GRAPHQL_SEARCH_BATCH_SIZE);
       const missing: string[] = [];
 
+      // shortcut: GraphQL search `issueCount` does not expose `incomplete_results`; switch back to REST if under-counting is observed on huge repos.
       try {
         const varDefs = batch.map((_, idx) => `$q${idx}: String!`).join(", ");
         const fields = batch
@@ -476,48 +469,40 @@ export class OctokitAdapter implements GitHubPort {
   }
 
   private async queryMergedCountWithRetry(query: string): Promise<MergedPrCount> {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const resp = await this.octokit.request("GET /search/issues", {
+    try {
+      const resp = await this.withRateLimitRetry(() =>
+        this.octokit.request("GET /search/issues", {
           q: query,
           per_page: 1,
-        });
-        const data = resp.data as { total_count?: unknown; incomplete_results?: unknown };
-        const total = typeof data.total_count === "number" ? data.total_count : 0;
-        const incomplete = data.incomplete_results === true;
-        if (total >= SEARCH_RESULT_CAP) {
-          return { kind: "capped", count: SEARCH_RESULT_CAP };
-        }
-        if (incomplete) {
-          return { kind: "capped", count: total };
-        }
-        return { kind: "exact", count: total };
-      } catch (err) {
-        const delayMs = attempt === 0 ? parseRetryAfterMs(err, this.maxRetryDelayMs) : null;
-        if (delayMs !== null) {
-          await sleep(delayMs);
-          continue;
-        }
-        return { kind: "unavailable" };
+        }),
+      );
+      const data = resp.data as { total_count?: unknown; incomplete_results?: unknown };
+      const total = typeof data.total_count === "number" ? data.total_count : 0;
+      const incomplete = data.incomplete_results === true;
+      if (total >= SEARCH_RESULT_CAP) {
+        return { kind: "capped", count: SEARCH_RESULT_CAP };
       }
+      if (incomplete) {
+        return { kind: "capped", count: total };
+      }
+      return { kind: "exact", count: total };
+    } catch {
+      return { kind: "unavailable" };
     }
-    return { kind: "unavailable" };
   }
 
   async listIssueComments(issueNumber: number): Promise<IssueComment[]> {
     const comments: IssueComment[] = [];
-    let page = 1;
 
-    while (true) {
-      const resp = await this.octokit.request(
-        "GET /repos/{owner}/{repo}/issues/{issue_number}/comments",
-        {
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const resp = await this.withRateLimitRetry(() =>
+        this.octokit.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", {
           owner: this.repo.owner,
           repo: this.repo.repo,
           issue_number: issueNumber,
           per_page: PER_PAGE,
           page,
-        },
+        }),
       );
       const batch = Array.isArray(resp.data) ? resp.data : [];
       for (const item of batch) {
@@ -525,18 +510,16 @@ export class OctokitAdapter implements GitHubPort {
         const rec = item as {
           id?: unknown;
           body?: unknown;
-          user?: { login?: unknown; type?: unknown } | null;
+          user?: { login?: unknown } | null;
         };
         if (typeof rec.id !== "number") continue;
         comments.push({
           id: rec.id,
           body: typeof rec.body === "string" ? rec.body : "",
-          authorLogin: typeof rec.user?.login === "string" ? rec.user.login : "ghost",
-          authorType: typeof rec.user?.type === "string" ? rec.user.type : "User",
+          authorLogin: typeof rec.user?.login === "string" ? rec.user.login : GHOST_LOGIN,
         });
       }
       if (batch.length < PER_PAGE) break;
-      page++;
     }
 
     return comments;

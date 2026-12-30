@@ -142,7 +142,7 @@ function buildBody(
   if (visibleRows.some(shouldShowContainment)) {
     footnotes.push("`% in` Share of this PR's diff lines contained within the matched PR.");
   }
-  if (visibleRows.some((r) => r.clusterId !== null)) {
+  if (matrix.rows.some((r) => r.clusterId !== null)) {
     footnotes.push("`CN` Near-duplicate cluster (≥80% exact diff similarity).");
   }
   if (visibleRows.some((r) => r.filesTruncated)) {

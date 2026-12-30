@@ -121,7 +121,7 @@ For hosted webhook deployments (e.g., Cloudflare Workers or AWS Lambda), import 
 
 - **Linkage:** Unions GraphQL `Issue.closedByPullRequestsReferences` (`includeClosedPrs: false`, `excludeUserLinked: false`) with open same-repo PRs from `Issue.timelineItems` (`CROSS_REFERENCED_EVENT`) whose body contains a strict closing keyword (`Fixes`/`Closes`/`Resolves #N`), catching non-default target branches while ignoring casual mentions.
 - **CI updates:** Uses `workflow_run` (`types: [completed]`) because GitHub Actions suppresses `check_suite` triggers for Actions-created check suites; reads CI status via paginated GraphQL `statusCheckRollup` (covers both check runs and legacy commit statuses).
-- **Files & author history:** Paginates `GET /repos/{owner}/{repo}/pulls/{pull_number}/files` (`per_page=100`, up to GitHub's 3,000-file ceiling) and batches author merged counts via parameterized GraphQL `search` (`issueCount`, chunked at 10) with REST `GET /search/issues?per_page=1` fallback.
+- **Files & author history:** Paginates `GET /repos/{owner}/{repo}/pulls/{pull_number}/files` (`per_page=100`, up to GitHub's 3,000-file ceiling) and batches author merged counts via parameterized GraphQL `search` (`issueCount`, chunked at 10) with REST `GET /search/issues?per_page=1` fallback (note: GraphQL `issueCount` does not expose REST's `incomplete_results` flag on timed-out searches).
 - **Comments:** Paginates issue comments, matches the oldest comment authored by the authenticated actor (`getActorLogin()`), skips `PATCH` when unchanged, and updates in place below `min-prs` rather than leaving stale rows.
 
 ## Local Development

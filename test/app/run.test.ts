@@ -61,7 +61,7 @@ test("creates comment once, skips identical PATCH, and deduplicates author looku
   assert.equal(second.unchanged, 1);
 });
 
-test("ignores spoofed user and third-party bot marker comments and falls back to POST on 403", async () => {
+test("ignores spoofed user and third-party bot marker comments and avoids duplicate POST on actor 403", async () => {
   const gh = new FakeGitHubAdapter();
   seedTwoPrs(gh);
   gh.comments.set(42, [
@@ -69,13 +69,11 @@ test("ignores spoofed user and third-party bot marker comments and falls back to
       id: 1,
       body: `${formatMarker(42)}\nspoofed`,
       authorLogin: "attacker",
-      authorType: "User",
     },
     {
       id: 2,
       body: `${formatMarker(42)}\nquoted by renovate`,
       authorLogin: "renovate[bot]",
-      authorType: "Bot",
     },
   ]);
 
@@ -90,22 +88,44 @@ test("ignores spoofed user and third-party bot marker comments and falls back to
   assert.equal(second.updated, 0);
   assert.equal(second.unchanged, 1);
 
-  // Now simulate actor-owned comment returning 403 on update
+  // If actor-owned comment returns 403, try next actor comment instead of creating duplicates.
   const gh2 = new FakeGitHubAdapter();
   seedTwoPrs(gh2);
   gh2.comments.set(42, [
     {
       id: 2,
-      body: `${formatMarker(42)}\nold`,
+      body: `${formatMarker(42)}\nold locked`,
       authorLogin: "github-actions[bot]",
-      authorType: "Bot",
+    },
+    {
+      id: 3,
+      body: `${formatMarker(42)}\nwritable newer`,
+      authorLogin: "github-actions[bot]",
     },
   ]);
   gh2.failUpdateIds.add(2);
 
   const res2 = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh2);
-  assert.equal(res2.created, 1);
-  assert.equal(res2.updated, 0);
+  assert.equal(res2.created, 0);
+  assert.equal(res2.updated, 1);
+  assert.equal(gh2.calls.updated[0]?.commentId, 3);
+
+  // When ALL actor-owned comments return 403, warn and do NOT spam a new duplicate comment.
+  const gh3 = new FakeGitHubAdapter();
+  seedTwoPrs(gh3);
+  gh3.comments.set(42, [
+    {
+      id: 5,
+      body: `${formatMarker(42)}\nlocked`,
+      authorLogin: "github-actions[bot]",
+    },
+  ]);
+  gh3.failUpdateIds.add(5);
+
+  const res3 = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh3);
+  assert.equal(res3.created, 0);
+  assert.equal(res3.updated, 0);
+  assert.ok(res3.warnings.some((w) => /403|forbidden/i.test(w)));
 });
 
 test("updates existing comment in place below threshold and does nothing when none exists", async () => {
@@ -132,7 +152,6 @@ test("updates existing comment in place below threshold and does nothing when no
       id: 50,
       body: `${formatMarker(42)}\nstale matrix`,
       authorLogin: "github-actions[bot]",
-      authorType: "Bot",
     },
   ]);
   const updated = await runPrMatrix(config, { kind: "issue", issueNumber: 42 }, gh);
@@ -154,16 +173,30 @@ test("resolves edited previousBody, workflow_run empty pull_requests fallback, a
   assert.deepEqual(gh.calls.findOpenPrsByCommit, ["forksha"]);
   assert.equal(wf.created, 1);
 
-  // edited body removing Fixes #12 while adding 15 issues caps at 10 with warning
+  // edited body removing Fixes #99 while listing 15 issues caps at 10 but prioritizes #99
   const manyFixes = Array.from({ length: 15 }, (_, i) => `Fixes #${i + 1}`).join(" ");
   gh.prClosing.set(55, { body: manyFixes, issueNumbers: [] });
+  seedTwoPrs(gh, 99);
   const capped = await runPrMatrix(
     config,
     { kind: "pull_request", prNumber: 55, body: manyFixes, previousBody: "Fixes #99" },
     gh,
   );
   assert.equal(capped.issuesProcessed, 10);
+  assert.equal(gh.comments.has(99), true); // unlinked issue #99 must NOT be dropped by cap
   assert.ok(capped.warnings.some((w) => /cap/i.test(w)));
+});
+
+test("skips a failing PR fetch without aborting healthy competing PRs", async () => {
+  const gh = new FakeGitHubAdapter();
+  seedTwoPrs(gh, 60);
+  const issue = gh.issues.get(60);
+  if (issue) issue.prNumbers.push(999); // missing PR snapshot -> throws
+
+  const res = await runPrMatrix(config, { kind: "issue", issueNumber: 60 }, gh);
+  assert.equal(res.created, 1);
+  assert.ok(res.warnings.some((w) => /#999/.test(w)));
+  assert.match(gh.comments.get(60)?.[0]?.body ?? "", /Competing PR Matrix \(2 open\)/);
 });
 
 test("skips ghost author lookup and degrades search errors to unavailable", async () => {

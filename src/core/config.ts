@@ -52,11 +52,11 @@ export function matchesGlob(rawPath: string, rawPattern: string): boolean {
       if (tok.kind === "globstar") {
         curr[j] = (curr[j - 1] ?? false) || (prev[j] ?? false);
       } else if (tok.kind === "globstarDir") {
-        if (curr[j - 1]) {
+        // Only open/skip a `**/` directory boundary right after consuming `/`.
+        if (ch === "/" && curr[j - 1]) {
           dirOpen[j] = true;
         }
-        // Match zero directories (curr[j - 1]) or end right after a `/` once opened.
-        curr[j] = (curr[j - 1] ?? false) || (ch === "/" && (dirOpen[j] ?? false));
+        curr[j] = ch === "/" && (dirOpen[j] ?? false);
       } else if (tok.kind === "star") {
         curr[j] = (curr[j - 1] ?? false) || (ch !== "/" && (prev[j] ?? false));
       } else if (tok.ch === ch) {
@@ -101,8 +101,10 @@ function parseOptionalPositiveInt(
   return { value };
 }
 
+const utf8Encoder = new TextEncoder();
+
 export function parseRepoConfig(raw: string): { config: RepoConfig | null; warning?: string } {
-  if (raw.length > MAX_CONFIG_BYTES) {
+  if (utf8Encoder.encode(raw).byteLength > MAX_CONFIG_BYTES) {
     return {
       config: null,
       warning: `Ignoring .github/pr-matrix.json: exceeds ${MAX_CONFIG_BYTES} bytes`,

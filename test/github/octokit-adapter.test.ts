@@ -296,7 +296,70 @@ test("listIssueComments paginates and preserves author metadata", async () => {
   const adapter = new OctokitAdapter(octokit, repo);
   const comments = await adapter.listIssueComments(42);
   assert.equal(comments.length, 101);
-  assert.equal(comments[100]?.authorType, "Bot");
+  assert.equal(comments[100]?.authorLogin, "github-actions[bot]");
+});
+
+test("getRepoConfig returns null for directories and rethrows 403", async () => {
+  const dirAdapter = new OctokitAdapter(
+    createMockOctokit({
+      request: async () => ({ data: { type: "dir" } }),
+    }),
+    repo,
+  );
+  assert.equal(await dirAdapter.getRepoConfig(), null);
+
+  const forbiddenAdapter = new OctokitAdapter(
+    createMockOctokit({
+      request: async () => {
+        const err = new Error("Forbidden") as Error & { status?: number };
+        err.status = 403;
+        throw err;
+      },
+    }),
+    repo,
+  );
+  await assert.rejects(() => forbiddenAdapter.getRepoConfig(), /Forbidden/);
+});
+
+test("getPullRequestSnapshot retries once on 429 rate limit", async () => {
+  let calls = 0;
+  const adapter = new OctokitAdapter(
+    createMockOctokit({
+      graphql: async () => {
+        calls++;
+        if (calls === 1) {
+          const err = new Error("Rate limited") as Error & {
+            status?: number;
+            response?: { headers?: Record<string, string> };
+          };
+          err.status = 429;
+          err.response = { headers: { "retry-after": "0" } };
+          throw err;
+        }
+        return {
+          repository: {
+            pullRequest: {
+              number: 1,
+              title: "Ok",
+              url: "https://github.com/acme/widgets/pull/1",
+              isDraft: false,
+              mergeable: "MERGEABLE",
+              headRefOid: "abc",
+              createdAt: "2026-12-01T00:00:00Z",
+              author: { login: "alice" },
+              commits: { nodes: [] },
+            },
+          },
+        };
+      },
+    }),
+    repo,
+    { maxRetryDelayMs: 5 },
+  );
+
+  const snap = await adapter.getPullRequestSnapshot(1);
+  assert.equal(calls, 2);
+  assert.equal(snap.mergeable, "mergeable");
 });
 
 test("getRepoConfig decodes default-branch base64 JSON and returns null on 404", async () => {

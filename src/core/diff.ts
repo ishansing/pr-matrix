@@ -138,11 +138,22 @@ function preparePr(
   return { number: pr.number, lineTokens, filePaths, usePathFallback };
 }
 
-export function computePairwiseSimilarity(
+export function analyzeCompetingPrs(
   prs: Array<{ number: number; files: DiffFile[] }>,
   extraIgnorePaths: string[] = [],
-): Map<number, NearestPeer | null> {
+  threshold = DUPLICATE_CLUSTER_THRESHOLD,
+): {
+  similarity: Map<number, NearestPeer | null>;
+  clusters: Map<number, string | null>;
+} {
   const prepared = prs.map((pr) => preparePr(pr, extraIgnorePaths));
+  return {
+    similarity: computeSimilarityFromPrepared(prepared),
+    clusters: assignClustersFromPrepared(prepared, threshold),
+  };
+}
+
+function computeSimilarityFromPrepared(prepared: PreparedPr[]): Map<number, NearestPeer | null> {
   const result = new Map<number, NearestPeer | null>();
 
   for (let i = 0; i < prepared.length; i++) {
@@ -175,12 +186,10 @@ export function computePairwiseSimilarity(
   return result;
 }
 
-export function assignDuplicateClusters(
-  prs: Array<{ number: number; files: DiffFile[] }>,
-  threshold = DUPLICATE_CLUSTER_THRESHOLD,
-  extraIgnorePaths: string[] = [],
+function assignClustersFromPrepared(
+  prepared: PreparedPr[],
+  threshold: number,
 ): Map<number, string | null> {
-  const prepared = prs.map((pr) => preparePr(pr, extraIgnorePaths));
   const adj = new Map<number, number[]>();
   for (const pr of prepared) {
     adj.set(pr.number, []);
@@ -235,4 +244,22 @@ export function assignDuplicateClusters(
     }
   });
   return result;
+}
+
+export function computePairwiseSimilarity(
+  prs: Array<{ number: number; files: DiffFile[] }>,
+  extraIgnorePaths: string[] = [],
+): Map<number, NearestPeer | null> {
+  return computeSimilarityFromPrepared(prs.map((pr) => preparePr(pr, extraIgnorePaths)));
+}
+
+export function assignDuplicateClusters(
+  prs: Array<{ number: number; files: DiffFile[] }>,
+  threshold = DUPLICATE_CLUSTER_THRESHOLD,
+  extraIgnorePaths: string[] = [],
+): Map<number, string | null> {
+  return assignClustersFromPrepared(
+    prs.map((pr) => preparePr(pr, extraIgnorePaths)),
+    threshold,
+  );
 }

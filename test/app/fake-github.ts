@@ -90,7 +90,6 @@ export class FakeGitHubAdapter implements GitHubPort {
       id: this.nextCommentId++,
       body,
       authorLogin: this.actorLogin,
-      authorType: "Bot",
     });
     this.comments.set(issueNumber, list);
   }

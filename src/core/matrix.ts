@@ -1,9 +1,4 @@
-import {
-  assignDuplicateClusters,
-  computePairwiseSimilarity,
-  isIgnoredFile,
-  isTestFile,
-} from "./diff.ts";
+import { analyzeCompetingPrs, isIgnoredFile, isTestFile } from "./diff.ts";
 import type {
   CheckItem,
   CiStatus,
@@ -98,9 +93,10 @@ function compareRows(a: MatrixRow, b: MatrixRow): number {
 export function buildMatrix(input: MatrixInput): MatrixResult {
   const ignorePaths = input.config?.ignorePaths ?? [];
   const testPaths = input.config?.testPaths ?? [];
-  const similarityInput = input.prs.map((pr) => ({ number: pr.number, files: pr.files }));
-  const similarityByPr = computePairwiseSimilarity(similarityInput, ignorePaths);
-  const clusterByPr = assignDuplicateClusters(similarityInput, undefined, ignorePaths);
+  const { similarity: similarityByPr, clusters: clusterByPr } = analyzeCompetingPrs(
+    input.prs.map((pr) => ({ number: pr.number, files: pr.files })),
+    ignorePaths,
+  );
 
   const rows: MatrixRow[] = input.prs.map((pr) => {
     let additions = 0;

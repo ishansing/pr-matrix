@@ -17,6 +17,9 @@ test("matchesGlob handles *, **, and regex metacharacters safely", () => {
   assert.equal(matchesGlob("barfoo.ts", "**/foo.ts"), false);
   assert.equal(matchesGlob("a/barfoo.ts", "**/foo.ts"), false);
   assert.equal(matchesGlob("foo.ts", "**/foo.ts"), true);
+  assert.equal(matchesGlob("ac.ts", "a**/c.ts"), false);
+  assert.equal(matchesGlob("ab/c.ts", "a**/c.ts"), false);
+  assert.equal(matchesGlob("a/b/c.ts", "a/**/c.ts"), true);
   // Pathological pattern must terminate cleanly with zero ReDoS
   assert.equal(matchesGlob("a".repeat(200), "**/**/**/**/**b"), false);
 });
@@ -47,6 +50,13 @@ test("parseRepoConfig validates schema, bounds, and rejects invalid payloads", (
   const badFields = parseRepoConfig(JSON.stringify({ minPrs: 0, ignorePaths: [123] }));
   assert.equal(badFields.config, null);
   assert.ok(badFields.warning);
+
+  // Oversized multi-byte UTF-8 payload exceeding 16,384 bytes
+  const multiByte = JSON.stringify({ ignorePaths: ["€".repeat(6000)] });
+  assert.ok(multiByte.length < 16_384);
+  const tooBigBytes = parseRepoConfig(multiByte);
+  assert.equal(tooBigBytes.config, null);
+  assert.ok(tooBigBytes.warning);
 
   // Oversized pattern list
   const tooMany = parseRepoConfig(

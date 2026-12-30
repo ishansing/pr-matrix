@@ -1,3 +1,5 @@
+export const GHOST_LOGIN = "ghost";
+
 export interface RepoRef {
   owner: string;
   repo: string;

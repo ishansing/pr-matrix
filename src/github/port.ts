@@ -4,7 +4,14 @@ export interface IssueComment {
   id: number;
   body: string;
   authorLogin: string;
-  authorType: string;
+}
+
+export function getHttpStatus(err: unknown): number | null {
+  if (typeof err === "object" && err !== null && "status" in err) {
+    const status = (err as { status?: unknown }).status;
+    return typeof status === "number" ? status : null;
+  }
+  return null;
 }
 
 export interface GitHubPort {

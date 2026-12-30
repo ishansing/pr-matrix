@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { Octokit } from "octokit";
 import { authorizeAndParseEvent, parseActionInputs } from "../app/events.ts";
 import { runPrMatrix } from "../app/run.ts";
 import { OctokitAdapter } from "../github/octokit-adapter.ts";
 
-export function escapeWorkflowAnnotation(message: string): string {
+function escapeWorkflowAnnotation(message: string): string {
   return message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 }
 
@@ -40,8 +41,10 @@ export async function main(env: Record<string, string | undefined> = process.env
   );
 }
 
-main().catch((err: unknown) => {
-  const message = err instanceof Error ? err.message : String(err);
-  logError(message);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    logError(message);
+    process.exitCode = 1;
+  });
+}
