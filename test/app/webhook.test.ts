@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import test from "node:test";
 import { parseActionInputs } from "../../src/app/events.ts";
-import { handleWebhookEvent, parseWebhookTrigger } from "../../src/app/webhook.ts";
+import {
+  handleWebhookEvent,
+  parseWebhookTrigger,
+  verifyWebhookSignature,
+} from "../../src/app/webhook.ts";
 import { FakeGitHubAdapter } from "./fake-github.ts";
 
 const config = parseActionInputs({
@@ -66,4 +71,18 @@ test("handleWebhookEvent runs full matrix via check_suite head_sha fallback", as
   assert.ok(res);
   assert.equal(res.created, 1);
   assert.deepEqual(gh.calls.findOpenPrsByCommit, ["fork123"]);
+});
+
+test("verifyWebhookSignature validates HMAC-SHA256 headers in constant time", () => {
+  const secret = "whsec_test_secret";
+  const body = JSON.stringify({ action: "completed" });
+  const goodSig = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+
+  assert.equal(verifyWebhookSignature(body, goodSig, secret), true);
+  assert.equal(verifyWebhookSignature(`${body} `, goodSig, secret), false);
+  assert.equal(verifyWebhookSignature(body, goodSig, "wrong_secret"), false);
+  assert.equal(verifyWebhookSignature(body, undefined, secret), false);
+  assert.equal(verifyWebhookSignature(body, "sha1=deadbeef", secret), false);
+  assert.equal(verifyWebhookSignature(body, "sha256=nothex", secret), false);
+  assert.equal(verifyWebhookSignature(body, goodSig, ""), false);
 });

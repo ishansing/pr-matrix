@@ -115,7 +115,7 @@ Add an optional JSON file on the **default branch** (PR head copies are never re
 
 ## GitHub App / Webhook Adapter
 
-For hosted webhook deployments (e.g., Cloudflare Workers or AWS Lambda), import `handleWebhookEvent` from `src/app/webhook.ts` with `OctokitAdapter` — it reuses the same deterministic engine and supports native `check_suite` (`completed`) events (including forked-PR `head_sha` resolution when `pull_requests` is empty).
+For hosted webhook deployments (e.g., Cloudflare Workers or AWS Lambda), import `verifyWebhookSignature` and `handleWebhookEvent` from `src/app/webhook.ts` with `OctokitAdapter` — it verifies `X-Hub-Signature-256` in constant time, reuses the same deterministic engine, and supports native `check_suite` (`completed`) events (including forked-PR `head_sha` resolution when `pull_requests` is empty).
 
 ## GitHub API Notes
 
@@ -141,3 +141,4 @@ bun test
 - [Specification](docs/product/spec.md), [Acceptance Criteria](docs/product/acceptance-criteria.md), & [Roadmap](docs/product/roadmap.md)
 - [Architecture](docs/architecture/architecture.md), [ADRs](docs/architecture/ADR/), & [Threat Model](docs/architecture/pr-matrix-threat-model.md)
 - [Research](docs/product/research.md) & [Decisions](docs/product/decisions.md)
+- [Changelog](CHANGELOG.md) & [MIT License](LICENSE)

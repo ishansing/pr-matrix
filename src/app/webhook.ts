@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { GitHubPort } from "../github/port.ts";
 import {
   type ActionConfig,
@@ -6,6 +7,24 @@ import {
   type ParsedTrigger,
 } from "./events.ts";
 import { type RunSummary, runPrMatrix } from "./run.ts";
+
+// Constant-time verification of GitHub's `X-Hub-Signature-256` webhook header.
+export function verifyWebhookSignature(
+  rawBody: string | Uint8Array,
+  signatureHeader: string | undefined,
+  secret: string,
+): boolean {
+  if (!secret || !signatureHeader?.startsWith("sha256=")) {
+    return false;
+  }
+  const providedHex = signatureHeader.slice("sha256=".length);
+  if (!/^[0-9a-f]{64}$/i.test(providedHex)) {
+    return false;
+  }
+  const expected = createHmac("sha256", secret).update(rawBody).digest();
+  const provided = Buffer.from(providedHex, "hex");
+  return expected.length === provided.length && timingSafeEqual(expected, provided);
+}
 
 // Normalizes GitHub App webhook events (including `check_suite` completed) onto the shared trigger model.
 export function parseWebhookTrigger(
