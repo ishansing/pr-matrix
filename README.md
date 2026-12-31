@@ -113,9 +113,16 @@ Add an optional JSON file on the **default branch** (PR head copies are never re
 - `minPrs` / `maxRows`: positive integers overriding Action defaults when present.
 - Invalid JSON or schema errors log a non-fatal warning and fall back to defaults.
 
-## GitHub App / Webhook Adapter
+## GitHub App / Webhook Server
 
-For hosted webhook deployments (e.g., Cloudflare Workers or AWS Lambda), import `verifyWebhookSignature` and `handleWebhookEvent` from `src/app/webhook.ts` with `OctokitAdapter` — it verifies `X-Hub-Signature-256` in constant time, reuses the same deterministic engine, and supports native `check_suite` (`completed`) events (including forked-PR `head_sha` resolution when `pull_requests` is empty).
+For hosted webhook deployments (zero-YAML installation, native `check_suite` `completed` events including forked-PR `head_sha` fallback, and per-installation rate limits), run the built-in HTTP server (`src/app/server.ts`):
+
+```bash
+GITHUB_APP_ID=... GITHUB_PRIVATE_KEY=... GITHUB_WEBHOOK_SECRET=... PORT=3000 bun run start:app
+```
+
+- Endpoints: `GET /healthz` (`200`) and `POST /webhook` (5 MB body cap, constant-time `X-Hub-Signature-256` HMAC-SHA256 verification via `verifyWebhookSignature`).
+- Reuse `createWebhookServer`, `verifyWebhookSignature`, or `handleWebhookEvent` directly in custom Node, Bun, Workers, or Lambda handlers.
 
 ## GitHub API Notes
 

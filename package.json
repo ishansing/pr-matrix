@@ -13,6 +13,7 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "build": "bun build src/action/index.ts --target=node --outfile=dist/index.js",
+    "start:app": "bun run src/app/server.ts",
     "test": "bun test"
   },
   "dependencies": {
