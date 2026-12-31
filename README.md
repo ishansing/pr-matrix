@@ -80,7 +80,7 @@ jobs:
   triage:
     runs-on: ubuntu-latest
     steps:
-      - uses: ishansing/pr-matrix@v0 # or pin to a full commit SHA
+      - uses: ishansing/pr-matrix@v1 # or pin to a full commit SHA
         with:
           github-token: ${{ github.token }}
           issue-number: ${{ inputs.issue-number }}

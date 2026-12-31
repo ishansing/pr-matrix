@@ -2,6 +2,11 @@
 
 All notable changes to `pr-matrix` are documented in this file.
 
+## [1.0.0] - 2026-12-31
+
+### Changed
+- Graduated the GitHub Action interface, comment format, and `.github/pr-matrix.json` schema to stable `v1` (`ishansing/pr-matrix@v1`).
+
 ## [0.2.2] - 2026-12-31
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "pr-matrix",
-  "version": "0.2.2",
+  "version": "1.0.0",
   "description": "Competing PR triage matrix for GitHub issues",
   "type": "module",
   "private": true,
