@@ -2,6 +2,13 @@
 
 All notable changes to `pr-matrix` are documented in this file.
 
+## [0.2.2] - 2026-12-31
+
+### Added
+- MIT `LICENSE` and `CHANGELOG.md`.
+- Constant-time `verifyWebhookSignature` (`X-Hub-Signature-256` HMAC-SHA256) in `src/app/webhook.ts`.
+- Live `v0.2.1` dogfood verification confirming binary `patch` omission (`ASM-01`) and asymmetric containment (`% in`).
+
 ## [0.2.1] - 2026-12-30
 
 ### Added
