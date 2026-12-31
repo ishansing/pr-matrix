@@ -142,3 +142,9 @@ bun test
 - [Architecture](docs/architecture/architecture.md), [ADRs](docs/architecture/ADR/), & [Threat Model](docs/architecture/pr-matrix-threat-model.md)
 - [Research](docs/product/research.md) & [Decisions](docs/product/decisions.md)
 - [Changelog](CHANGELOG.md) & [MIT License](LICENSE)
+
+<!-- v021-shared -->
+<!-- v021-extra-1 -->
+<!-- v021-extra-2 -->
+<!-- v021-extra-3 -->
+<!-- v021-extra-4 -->
