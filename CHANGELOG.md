@@ -2,6 +2,12 @@
 
 All notable changes to `pr-matrix` are documented in this file.
 
+## [1.1.0] - 2027-01-01
+
+### Added
+- Self-hosted GitHub App HTTP webhook server (`src/app/server.ts`, `bun run start:app`) using `node:http` and `octokit`'s built-in `App` installation auth (zero new runtime dependencies).
+- `GET /healthz` and `POST /webhook` with a 5 MB body cap (returning HTTP `413` without dropping the connection) and constant-time `X-Hub-Signature-256` verification.
+
 ## [1.0.0] - 2026-12-31
 
 ### Changed
